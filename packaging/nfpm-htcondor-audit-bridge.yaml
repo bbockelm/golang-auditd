@@ -1,0 +1,53 @@
+# Package definition for htcondor-audit-bridge, built by packaging/build-rpm.sh.
+name: htcondor-audit-bridge
+arch: ${PKG_ARCH}
+platform: linux
+version: ${PKG_VERSION}
+release: ${PKG_RELEASE}
+version_schema: none
+section: admin
+priority: optional
+maintainer: ${PKG_MAINTAINER}
+description: |
+  Audit journal for the C++ HTCondor schedd.
+
+  htcondor-audit-bridge runs beside a C++ condor_schedd, follows its audit
+  log (SCHEDD_AUDIT_LOG), converts each entry into a hash-chained journal
+  record, and serves that journal over AUDIT_READ for htcondor-auditd to
+  collect. It runs under condor_master.
+vendor: ${PKG_VENDOR}
+homepage: https://github.com/bbockelm/golang-auditd
+license: Apache-2.0
+
+depends:
+  # Started by condor_master, beside the schedd whose log it follows.
+  - condor
+
+contents:
+  # Staged by build-rpm.sh; see nfpm-htcondor-auditd.yaml.
+  - src: packaging/staging/htcondor-audit-bridge
+    dst: /usr/sbin/htcondor-audit-bridge
+    file_info:
+      mode: 0755
+
+  - src: packaging/htcondor-audit-bridge.conf
+    dst: /etc/condor/config.d/50-htcondor-audit-bridge.conf
+    type: config|noreplace
+    file_info:
+      mode: 0644
+
+  - src: README.md
+    dst: /usr/share/doc/htcondor-audit-bridge/README.md
+    type: doc
+    file_info:
+      mode: 0644
+
+  - src: LICENSE
+    dst: /usr/share/licenses/htcondor-audit-bridge/LICENSE
+    type: license
+    file_info:
+      mode: 0644
+
+rpm:
+  group: System Environment/Daemons
+  compression: gzip

@@ -1,0 +1,17 @@
+# Keep the build context small and reproducible.
+.git
+.github
+Dockerfile
+.dockerignore
+
+# Local build output (also gitignored).
+/build
+/dist
+/packaging/staging
+
+# The web interface's dependencies and build output; the image builds its own.
+/web/frontend/node_modules
+/web/frontend/.next
+/web/frontend/out
+/web/ui/dist/*
+!/web/ui/dist/.keep
