@@ -31,6 +31,7 @@ import (
 
 	"github.com/bbockelm/golang-auditd/collect"
 	"github.com/bbockelm/golang-auditd/dbconn"
+	"github.com/bbockelm/golang-auditd/internal/hostcheck"
 	"github.com/bbockelm/golang-auditd/store"
 )
 
@@ -164,7 +165,8 @@ func (m *manager) apply(cfg *config.Config) error {
 	m.stopLocked()
 
 	conn := store.NewConn(dbconn.Dialer(m.cfg.Load, func(c *config.Config) string { return get(c, "AUDITD_HTCONDORDB") }), 0)
-	disc := &collect.Discovery{Constraint: s.constraint, Static: s.static}
+	disc := &collect.Discovery{Constraint: s.constraint, Static: s.static,
+		Lookups: hostcheck.Lookups{SkipReverse: !s.reverseDNS}}
 	if s.constraint != "" {
 		disc.Collector = collect.PoolCollector{Address: s.pool}
 	}

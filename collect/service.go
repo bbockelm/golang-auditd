@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/PelicanPlatform/classad/classad"
+	"github.com/htcondor/golang-htcondor/audit"
 
 	"github.com/bbockelm/golang-auditd/ingest"
 	"github.com/bbockelm/golang-auditd/store"
@@ -25,10 +26,9 @@ const (
 	DefaultDiscoverInterval = 60 * time.Second
 	DefaultStateInterval    = 5 * time.Second
 	DefaultStatusInterval   = 5 * time.Minute
-
-	// deferredDiscoverInterval is how soon a discovery pass that held back discovered sources is
-	// run again.
-	deferredDiscoverInterval = 250 * time.Millisecond
+	// DefaultIdleTimeout ends a read that delivers neither a batch nor a keepalive for three of
+	// the source's keepalive intervals.
+	DefaultIdleTimeout = 3 * audit.DefaultReadKeepalive
 )
 
 // Config configures a Service.
@@ -38,10 +38,11 @@ type Config struct {
 	Read      ReadFunc
 	// DiscoverInterval is how often the collector is asked for sources; StateInterval how often
 	// audit_sources (each source's cursor and status) is written; StatusInterval how often a
-	// status line is logged.
+	// status line is logged; IdleTimeout how long a read may go without a batch or keepalive.
 	DiscoverInterval time.Duration
 	StateInterval    time.Duration
 	StatusInterval   time.Duration
+	IdleTimeout      time.Duration
 	Metrics          *Metrics     // nil makes a private set
 	Logger           *slog.Logger // nil discards
 }
@@ -53,6 +54,7 @@ type Service struct {
 	log     *slog.Logger
 	metrics *Metrics
 	archive *store.Archive
+	streams *registry
 
 	mu      sync.Mutex
 	runners map[string]*runnerHandle
@@ -84,8 +86,11 @@ func New(cfg Config) (*Service, error) {
 	if cfg.StatusInterval <= 0 {
 		cfg.StatusInterval = DefaultStatusInterval
 	}
+	if cfg.IdleTimeout <= 0 {
+		cfg.IdleTimeout = DefaultIdleTimeout
+	}
 	s := &Service{cfg: cfg, log: cfg.Logger, metrics: cfg.Metrics, archive: store.NewArchive(cfg.Store),
-		runners: map[string]*runnerHandle{}, cursors: map[string]ingest.State{},
+		streams: newRegistry(), runners: map[string]*runnerHandle{}, cursors: map[string]ingest.State{},
 		absent: map[string]bool{}, pending: map[string]*classad.ClassAd{}}
 	if s.log == nil {
 		s.log = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -101,16 +106,17 @@ func (s *Service) Metrics() *Metrics { return s.metrics }
 
 // Run creates the tables, reads every source's cursor back from audit_sources, and follows the
 // sources until ctx ends; it then stops every runner, writes their cursors and returns. It waits
-// for the HTCondorDB while it cannot be reached.
+// for the HTCondorDB while it cannot be reached. Discovery runs on its own, so a slow collector
+// or DNS never delays writing audit_sources.
 func (s *Service) Run(ctx context.Context) error {
 	if err := s.start(ctx); err != nil {
 		return err
 	}
 	defer s.shutdown()
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	wg.Go(func() { s.discoverLoop(ctx) })
 
-	// A deferred pass (static sources not yet tried) is retried soon, not at the next interval.
-	disc := time.NewTimer(0)
-	defer disc.Stop()
 	state := time.NewTicker(s.cfg.StateInterval)
 	defer state.Stop()
 	status := time.NewTicker(s.cfg.StatusInterval)
@@ -119,17 +125,25 @@ func (s *Service) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-disc.C:
-			next := s.cfg.DiscoverInterval
-			if s.discover(ctx) {
-				next = min(next, deferredDiscoverInterval)
-			}
-			disc.Reset(next)
-			s.refresh(ctx)
 		case <-state.C:
 			s.refresh(ctx)
 		case <-status.C:
 			s.logStatus()
+		}
+	}
+}
+
+func (s *Service) discoverLoop(ctx context.Context) {
+	// Static sources start at once, without waiting for the collector.
+	s.apply(ctx, s.cfg.Discovery.StaticSnapshot())
+	for {
+		s.discover(ctx)
+		t := time.NewTimer(s.cfg.DiscoverInterval)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
 		}
 	}
 }
@@ -154,6 +168,8 @@ func (s *Service) start(ctx context.Context) error {
 	}
 }
 
+// load reads the cursors back, each brought up to what the archive holds of its source's stream,
+// and records which source owns each stream.
 func (s *Service) load(ctx context.Context) error {
 	if err := s.cfg.Store.EnsureTables(ctx); err != nil {
 		return err
@@ -162,12 +178,31 @@ func (s *Service) load(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	names := make([]string, 0, len(rows))
+	for name := range rows {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	cursors := map[string]ingest.State{}
+	for _, name := range names {
+		cur := store.CursorFromRow(rows[name])
+		rec, moved, err := s.cfg.Store.Reconcile(ctx, name, cur)
+		if err != nil {
+			return err
+		}
+		if moved {
+			s.log.Info("the archive holds records past a source's cursor; resuming after them", "source", name,
+				"stream", rec.StreamID, "cursor_seq", cur.AppliedSeq(), "archive_seq", rec.AppliedSeq())
+		}
+		cursors[name] = rec
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for name, ad := range rows {
-		s.cursors[name] = store.CursorFromRow(ad)
+	for _, name := range names {
+		s.cursors[name] = cursors[name]
+		s.streams.seed(name, cursors[name].StreamID)
 		s.absent[name] = true
-		if state, _ := ad.EvaluateAttrString(store.AttrState); state != store.StateAbsent {
+		if state, _ := rows[name].EvaluateAttrString(store.AttrState); state != store.StateAbsent {
 			s.pending[name] = nil
 		}
 	}
@@ -175,31 +210,13 @@ func (s *Service) load(ctx context.Context) error {
 	return nil
 }
 
-// staticStreams is the stream each static source is known to serve.
-func (s *Service) staticStreams() map[string]string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := map[string]string{}
-	for _, src := range s.cfg.Discovery.Static {
-		if h, ok := s.runners[src.Name]; ok {
-			if st, _, _ := h.r.snapshot(); st.StreamID != "" {
-				out[src.Name] = st.StreamID
-				continue
-			}
-		}
-		if c, ok := s.cursors[src.Name]; ok && c.StreamID != "" {
-			out[src.Name] = c.StreamID
-		}
+// discover runs one discovery pass and reconciles the runners with it. Runners that stop are
+// waited for outside the lock, so writing audit_sources never waits on them.
+func (s *Service) discover(ctx context.Context) {
+	snap, err := s.cfg.Discovery.Discover(ctx)
+	if ctx.Err() != nil {
+		return
 	}
-	return out
-}
-
-// discover runs one discovery pass and reconciles the runners with it. Static sources start
-// first. Until each has had its first answer (and so its stream is known), no new discovered
-// source starts: one might be the same daemon under another address, and two runners would store
-// its records under two identities. deferred reports a pass that held discovered sources back.
-func (s *Service) discover(ctx context.Context) (deferred bool) {
-	snap, err := s.cfg.Discovery.Discover(ctx, s.staticStreams())
 	if err != nil {
 		s.log.Warn("discovery failed; keeping the sources already followed", "err", err)
 	}
@@ -209,85 +226,102 @@ func (s *Service) discover(ctx context.Context) (deferred bool) {
 	}
 	s.metrics.DuplicateSources.Set(float64(len(snap.Duplicates)))
 	for _, dup := range snap.Duplicates {
-		s.log.Debug("source reaches a daemon already followed", "source", dup.Name, "followed_as", dup.Of, "matched_by", dup.By)
+		s.log.Debug("discovered source at a static source's address", "source", dup.Name, "followed_as", dup.Of)
 	}
+	s.apply(ctx, snap)
+}
+
+// apply reconciles the runners with a snapshot. Sources missing from a snapshot that is not
+// Known are kept, unless they are static.
+func (s *Service) apply(ctx context.Context, snap Snapshot) {
+
+	type stopping struct {
+		h      *runnerHandle
+		absent bool
+	}
+	stops := map[string]stopping{}
+	var starts []Source
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	names := make([]string, 0, len(snap.Sources))
 	for name := range snap.Sources {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	reconcile := func(static bool) {
-		for _, name := range names {
-			src := snap.Sources[name]
-			if src.Static != static {
-				continue
-			}
-			h, ok := s.runners[name]
-			if ok && h.r.source().sameIdentity(src) {
-				h.r.setSource(src)
-				continue
-			}
-			if !ok && deferred {
-				continue
-			}
-			if ok {
-				s.stopLocked(name, false)
-			}
-			s.startLocked(ctx, src)
+	for _, name := range names {
+		src := snap.Sources[name]
+		h, ok := s.runners[name]
+		if ok && h.r.source().sameIdentity(src) {
+			h.r.setSource(src)
+			continue
 		}
-	}
-	reconcile(true)
-	for _, src := range s.cfg.Discovery.Static {
-		h, ok := s.runners[src.Name]
-		if ok && !h.r.attempted.Load() && s.cursors[src.Name].StreamID == "" {
-			deferred = true
+		if ok {
+			stops[name] = stopping{h: h}
 		}
+		starts = append(starts, src)
 	}
-	reconcile(false)
-	for name := range s.runners {
+	for name, h := range s.runners {
 		if _, ok := snap.Sources[name]; ok {
 			continue
 		}
 		// A static source dropped from the configuration always stops; a discovered one only
 		// when the collector answered without it.
-		if !snap.Known && !s.runners[name].r.source().Static {
+		if !snap.Known && !h.r.source().Static {
 			continue
 		}
 		s.log.Info("source no longer listed; stopping (its cursor is kept)", "source", name)
-		s.stopLocked(name, true)
+		stops[name] = stopping{h: h, absent: true}
 	}
-	return deferred
+	for name := range stops {
+		delete(s.runners, name)
+	}
+	s.mu.Unlock()
+
+	for _, st := range stops {
+		st.h.cancel()
+	}
+	for _, st := range stops {
+		<-st.h.done
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for name, st := range stops {
+		s.finishLocked(name, st.h, st.absent)
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	for _, src := range starts {
+		s.startLocked(ctx, src)
+	}
 }
 
 func (s *Service) startLocked(ctx context.Context, src Source) {
 	cursor := s.cursors[src.Name]
-	r := newRunner(src, cursor, s.cfg.Read, s.archive, s.metrics, s.log)
+	name := src.Name
+	claim := func(stream string) (string, bool) { return s.streams.claim(name, stream) }
+	r := newRunner(src, cursor, s.cfg.Read, s.archive, claim, s.cfg.IdleTimeout, s.metrics, s.log)
 	rctx, cancel := context.WithCancel(ctx)
 	h := &runnerHandle{r: r, cancel: cancel, done: make(chan struct{})}
+	s.streams.setActive(name, true)
 	go func() {
 		defer close(h.done)
 		r.run(rctx)
 	}()
-	s.runners[src.Name] = h
-	delete(s.absent, src.Name)
-	delete(s.pending, src.Name)
-	s.log.Info("following a source", "source", src.Name, "address", src.Address, "static", src.Static,
+	s.runners[name] = h
+	delete(s.absent, name)
+	delete(s.pending, name)
+	s.log.Info("following a source", "source", name, "address", src.Address, "static", src.Static,
 		"stream", cursor.StreamID, "from_seq", max(cursor.NextSeq, 1))
 }
 
-// stopLocked stops a runner and keeps its state. absent marks the source absent in its row.
-func (s *Service) stopLocked(name string, absent bool) {
-	h, ok := s.runners[name]
-	if !ok {
-		return
-	}
-	h.cancel()
-	<-h.done
-	delete(s.runners, name)
+// finishLocked records a stopped runner's state and forgets what was kept for it. absent marks
+// the source absent in its row.
+func (s *Service) finishLocked(name string, h *runnerHandle, absent bool) {
 	st, stat, lag := h.r.snapshot()
 	s.cursors[name] = st
+	s.streams.setActive(name, false)
+	s.archive.Forget(name)
 	s.metrics.forget(name)
 	if absent {
 		s.absent[name] = true
@@ -295,24 +329,45 @@ func (s *Service) stopLocked(name string, absent bool) {
 	}
 }
 
-// shutdown stops every runner and writes their final rows.
+// shutdown stops every runner and writes their final rows and any absent marks not yet written.
 func (s *Service) shutdown() {
 	s.logStatus()
 	s.mu.Lock()
-	rows := map[string]*classad.ClassAd{}
-	now := time.Now()
-	for name, h := range s.runners {
-		h.cancel()
-		<-h.done
-		st, stat, lag := h.r.snapshot()
-		rows[name] = sourceRow(h.r.source(), st, stat, lag, stateName(stat, lag), now)
-		s.metrics.forget(name)
-	}
+	handles := s.runners
 	s.runners = map[string]*runnerHandle{}
 	s.mu.Unlock()
+	for _, h := range handles {
+		h.cancel()
+	}
+	for _, h := range handles {
+		<-h.done
+	}
+
+	s.mu.Lock()
+	rows := map[string]*classad.ClassAd{}
+	now := time.Now()
+	for name, h := range handles {
+		st, stat, lag := h.r.snapshot()
+		rows[name] = sourceRow(h.r.source(), st, stat, lag, stateName(stat, lag), now)
+		s.cursors[name] = st
+		s.streams.setActive(name, false)
+		s.archive.Forget(name)
+		s.metrics.forget(name)
+	}
+	var markAbsent []string
+	for name, row := range s.pending {
+		if row != nil {
+			rows[name] = row
+		} else {
+			markAbsent = append(markAbsent, name)
+		}
+	}
+	s.pending = map[string]*classad.ClassAd{}
+	s.mu.Unlock()
+
 	ctx, cancel := context.WithTimeout(context.Background(), store.DefaultCallTimeout)
 	defer cancel()
-	if err := s.cfg.Store.WriteSources(ctx, rows, nil); err != nil {
+	if err := s.cfg.Store.WriteSources(ctx, rows, markAbsent); err != nil {
 		s.log.Warn("writing audit_sources at shutdown failed; the next start replays from the last cursor written", "err", err)
 	}
 }
@@ -437,6 +492,7 @@ func sourceRow(src Source, st ingest.State, stat status, lag int64, state string
 	ad.InsertAttr(store.AttrHeadSeq, st.AppliedSeq()+lag)
 	ad.InsertAttr(store.AttrLagRecords, lag)
 	str(store.AttrState, state)
+	str(store.AttrDuplicateOf, stat.duplicateOf)
 	ad.InsertAttrBool(store.AttrConnected, stat.connected)
 	str(store.AttrLastError, stat.lastError)
 	putTime(store.AttrLastErrorTime, stat.lastErrorTime)

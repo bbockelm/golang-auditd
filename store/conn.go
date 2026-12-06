@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/PelicanPlatform/classad/dbrpc"
@@ -27,6 +28,8 @@ type Conn struct {
 	mu    sync.Mutex
 	c     *dbrpc.Client
 	close func()
+
+	timeouts atomic.Int32 // calls in a row that ran past their deadline
 }
 
 // NewConn returns a Conn that dials with dial. timeout bounds each call (0: DefaultCallTimeout).
@@ -64,34 +67,48 @@ func (c *Conn) drop(cl *dbrpc.Client) {
 	c.c, c.close = nil, nil
 }
 
-// answered reports whether err is the server's answer to a request, which leaves the connection
-// usable. Any other error drops the connection.
-func answered(err error) bool {
-	for _, e := range []error{dbrpc.ErrTableReadOnly, dbrpc.ErrBadRequest, dbrpc.ErrArchiveTable,
-		dbrpc.ErrInternal, dbrpc.ErrTooDeep, dbrpc.ErrArchiveAggregateUnsupported} {
-		if errors.Is(err, e) {
-			return true
-		}
-	}
-	return false
+// Rejected reports whether err is the HTCondorDB's refusal of one request -- the server answered,
+// or the request could not be sent as framed -- which leaves the connection usable. Retrying the
+// same request is refused the same way.
+func Rejected(err error) bool {
+	var se *dbrpc.ServerError
+	return errors.As(err, &se) || errors.Is(err, dbrpc.ErrBadRequest) || errors.Is(err, dbrpc.ErrFrameTooLarge) ||
+		errors.Is(err, dbrpc.ErrTableReadOnly) || errors.Is(err, dbrpc.ErrTooDeep)
 }
 
-// Do runs fn with the client and a per-call deadline. An error that is not the server's answer
-// closes the client; the next call dials again.
+// maxTimeouts is how many calls in a row may time out before the connection is taken to be
+// wedged and dialed again.
+const maxTimeouts = 3
+
+// Do runs fn with the client and a per-call deadline. A failure of the connection itself closes
+// the client, and the next call dials again; the server's refusal of one request does not, and
+// neither does one call running past its deadline (several in a row do), so one slow or refused
+// request never fails the calls sharing the client.
 func (c *Conn) Do(ctx context.Context, fn func(context.Context, *dbrpc.Client) error) error {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	cctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	cl, err := c.client(ctx)
+	cl, err := c.client(cctx)
 	if err != nil {
 		return err
 	}
-	if err := fn(ctx, cl); err != nil {
-		if !answered(err) {
+	err = fn(cctx, cl)
+	switch {
+	case err == nil:
+		c.timeouts.Store(0)
+		return nil
+	case Rejected(err):
+		c.timeouts.Store(0)
+	case ctx.Err() != nil:
+		// The caller gave up; that says nothing about the connection.
+	case errors.Is(err, context.DeadlineExceeded):
+		if c.timeouts.Add(1) >= maxTimeouts {
+			c.timeouts.Store(0)
 			c.drop(cl)
 		}
-		return err
+	default:
+		c.drop(cl)
 	}
-	return nil
+	return err
 }
 
 // Close closes the client, if one is open.

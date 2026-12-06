@@ -37,6 +37,9 @@ AUDITD_STATE_INTERVAL = soon
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !s.reverseDNS {
+		t.Error("reverse DNS is off by default")
+	}
 	if s.constraint != collect.DefaultConstraint || s.pool != "cm.example.org" || s.db != "<10.0.0.1:9618?sock=htcondordb>" {
 		t.Errorf("settings %+v", s)
 	}
@@ -60,17 +63,18 @@ AUDITD_STATE_INTERVAL = soon
 
 func TestSettingsRefused(t *testing.T) {
 	for name, text := range map[string]string{
-		"nothing to collect":     "AUDITD_SOURCES_CONSTRAINT = false\n",
-		"no collector":           "AUDITD_SOURCES_CONSTRAINT = MyType == \"Scheduler\"\n",
-		"static with no address": "AUDITD_SOURCES = ap9\n",
+		"nothing to collect":      "AUDITD_SOURCES_CONSTRAINT = false\n",
+		"no collector":            "AUDITD_SOURCES_CONSTRAINT = MyType == \"Scheduler\"\n",
+		"static with no address":  "AUDITD_SOURCES = ap9\n",
+		"names differing in case": "AUDITD_SOURCES = ap9, AP9\nAUDITD_SOURCE_AP9_ADDRESS = ap9:9618\n",
 	} {
 		if _, _, err := resolveSettings(cfgOf(t, text)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
 	// Static only, with no collector: discovery off.
-	s, _, err := resolveSettings(cfgOf(t, "AUDITD_SOURCES = ap9\nAUDITD_SOURCE_AP9_ADDRESS = ap9:9618\n"))
-	if err != nil || s.constraint != "" {
+	s, _, err := resolveSettings(cfgOf(t, "AUDITD_SOURCES = ap9\nAUDITD_SOURCE_AP9_ADDRESS = ap9:9618\nAUDITD_SOURCES_REVERSE_DNS = false\n"))
+	if err != nil || s.constraint != "" || s.reverseDNS {
 		t.Errorf("static only: %+v %v", s, err)
 	}
 }
@@ -86,9 +90,14 @@ func TestParseUnits(t *testing.T) {
 			t.Errorf("parseBytes(%q) = %v %t", in, got, ok)
 		}
 	}
-	for _, in := range []string{"", "x", "1y"} {
+	for _, in := range []string{"", "x", "1y", "NaN", "inf", "-Inf", "1e308w"} {
 		if _, ok := parseSeconds(in); ok {
 			t.Errorf("parseSeconds(%q) accepted", in)
+		}
+	}
+	for _, in := range []string{"9223372036854775807K", "9000000000T", "x"} {
+		if _, ok := parseBytes(in); ok {
+			t.Errorf("parseBytes(%q) accepted", in)
 		}
 	}
 }

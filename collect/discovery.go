@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/PelicanPlatform/classad/classad"
 	htcondor "github.com/htcondor/golang-htcondor"
@@ -56,16 +57,25 @@ type Rejection struct {
 
 // Rejection reasons (also the rejected_sources_total label).
 const (
-	RejectHostMismatch = "host_mismatch"
+	RejectHostMismatch = "host_mismatch" // the ad's address is not on its Machine
+	RejectNameMismatch = "name_mismatch" // the ad's Name is not on its Machine
 	RejectNoAddress    = "no_address"
+	// RejectAmbiguous: two ads give the same source name, or two hosts' ads give one address.
+	// Neither is followed.
+	RejectAmbiguous = "ambiguous"
 )
 
-// Duplicate is a source not followed because another source reaches the same daemon.
+// Duplicate is a discovered source not followed because a static source has its address.
 type Duplicate struct {
 	Name string // the source dropped
-	Of   string // the source followed instead
-	By   string // "address" or "stream"
+	Of   string // the static source followed instead
 }
+
+// Default bounds on discovery's calls.
+const (
+	DefaultQueryTimeout  = 60 * time.Second
+	DefaultLookupTimeout = 5 * time.Second
+)
 
 // CollectorQuerier answers a collector query.
 type CollectorQuerier interface {
@@ -94,8 +104,13 @@ type Discovery struct {
 	// Constraint selects daemon ads of any type; it is ANDed with DefaultConstraint.
 	Constraint string
 	Static     []Source
-	// Resolve looks up a host name for host validation; nil means the system resolver.
-	Resolve hostcheck.Resolver
+	// Lookups are the DNS lookups that check a discovered ad's address belongs to its Machine
+	// (system resolver by default, forward and reverse).
+	Lookups hostcheck.Lookups
+	// QueryTimeout bounds the collector query and LookupTimeout each ad's DNS lookups (0: the
+	// defaults).
+	QueryTimeout  time.Duration
+	LookupTimeout time.Duration
 }
 
 // Snapshot is one discovery pass. Known is false when the collector could not be asked: absence
@@ -131,87 +146,160 @@ func SubsysOf(myType string) string {
 	return strings.ToUpper(myType)
 }
 
-// Discover runs one pass. streams gives the stream each static source is known to serve (from its
-// cursor), by source name; a discovered ad publishing one of those streams, or reachable at a
-// static source's address, is the same daemon and is not followed a second time. Discover returns
-// an error only when the collector could not be asked; static sources are in the snapshot either
-// way.
-func (d *Discovery) Discover(ctx context.Context, streams map[string]string) (Snapshot, error) {
-	snap := Snapshot{Sources: map[string]Source{}, Known: true}
-
-	// Static sources first: they win over a discovered ad for the same daemon.
-	static := append([]Source(nil), d.Static...)
-	sort.Slice(static, func(i, j int) bool { return static[i].Name < static[j].Name })
-	byEndpoint := map[string]string{}
-	byStream := map[string]string{}
-	for _, s := range static {
-		s.Static = true
-		ep := hostcheck.Endpoint(s.Address)
-		if prev, dup := byEndpoint[ep]; dup {
-			snap.Duplicates = append(snap.Duplicates, Duplicate{Name: s.Name, Of: prev, By: "address"})
-			continue
-		}
-		byEndpoint[ep] = s.Name
-		sid := streams[s.Name]
-		if sid == "" {
-			sid = s.StreamID
-		}
-		if sid != "" {
-			byStream[sid] = s.Name
-		}
-		snap.Sources[s.Name] = s
-	}
+// Discover runs one pass. It returns an error only when the collector could not be asked;
+// static sources are in the snapshot either way.
+//
+// A discovered ad is followed only when its Name is on its Machine and its address is too (by
+// name, or by forward and reverse DNS). Ads are combined before any DNS lookup: the ads of one
+// daemon (a startd's slots) share an address and Machine and are followed once, under the lowest
+// name; two ads giving one source name from different addresses, or two Machines claiming one
+// address, are rejected, all of them. An ad at a static source's address is that source.
+// Discovery never compares streams: which source a stream belongs to is settled when a source's
+// own AUDIT_READ header names it.
+func (d *Discovery) Discover(ctx context.Context) (Snapshot, error) {
+	snap, staticAt := d.static()
 
 	var err error
 	if d.Collector != nil {
-		constraint := DefaultConstraint
-		if c := strings.TrimSpace(d.Constraint); c != "" && c != DefaultConstraint {
-			constraint = "(" + c + ") && " + DefaultConstraint
+		var ads []*classad.ClassAd
+		ads, err = d.query(ctx)
+		if err != nil {
+			snap.Known = false
 		}
-		ads, qerr := d.Collector.Query(ctx, "Any", constraint, sourceProjection)
-		if qerr != nil {
-			snap.Known, err = false, fmt.Errorf("querying the collector: %w", qerr)
-		}
-		// One journal can be published in several ads (a startd's slots): keep one per stream,
-		// the lowest name, so the choice is stable.
-		discovered := map[string]Source{}
-		for _, ad := range ads {
-			s, rej, ok := d.sourceOf(ctx, ad)
-			if rej != nil {
-				snap.Rejected = append(snap.Rejected, *rej)
-			}
-			if !ok {
-				continue
-			}
-			if prev, dup := discovered[s.StreamID]; !dup || s.Name < prev.Name {
-				discovered[s.StreamID] = s
-			}
-		}
-		for _, s := range discovered {
-			if of, dup := byStream[s.StreamID]; dup {
-				snap.Duplicates = append(snap.Duplicates, Duplicate{Name: s.Name, Of: of, By: "stream"})
-				continue
-			}
-			if of, dup := byEndpoint[hostcheck.Endpoint(s.Address)]; dup {
-				snap.Duplicates = append(snap.Duplicates, Duplicate{Name: s.Name, Of: of, By: "address"})
+		cands := d.candidates(ads, &snap)
+		for _, s := range cands {
+			if of, dup := staticAt[hostcheck.Endpoint(s.Address)]; dup {
+				snap.Duplicates = append(snap.Duplicates, Duplicate{Name: s.Name, Of: of})
 				continue
 			}
 			if _, clash := snap.Sources[s.Name]; clash {
-				// A static source already has this name.
-				snap.Duplicates = append(snap.Duplicates, Duplicate{Name: s.Name, Of: s.Name, By: "name"})
+				snap.Rejected = append(snap.Rejected, Rejection{Name: s.Name, Address: s.Address, Reason: RejectAmbiguous,
+					Detail: "a static source has this name"})
+				continue
+			}
+			lctx, cancel := context.WithTimeout(ctx, orDefault(d.LookupTimeout, DefaultLookupTimeout))
+			why, valid := hostcheck.Validate(lctx, s.Address, s.Host, d.Lookups)
+			cancel()
+			if !valid {
+				snap.Rejected = append(snap.Rejected, Rejection{Name: s.Name, Address: s.Address, Reason: RejectHostMismatch, Detail: why})
 				continue
 			}
 			snap.Sources[s.Name] = s
 		}
 	}
-	sort.Slice(snap.Rejected, func(i, j int) bool { return snap.Rejected[i].Name < snap.Rejected[j].Name })
+	sort.Slice(snap.Rejected, func(i, j int) bool {
+		if snap.Rejected[i].Name != snap.Rejected[j].Name {
+			return snap.Rejected[i].Name < snap.Rejected[j].Name
+		}
+		return snap.Rejected[i].Address < snap.Rejected[j].Address
+	})
 	sort.Slice(snap.Duplicates, func(i, j int) bool { return snap.Duplicates[i].Name < snap.Duplicates[j].Name })
 	return snap, err
 }
 
+// StaticSnapshot returns a snapshot of the static sources alone, with no collector query. Known is false:
+// it says nothing about discovered sources.
+func (d *Discovery) StaticSnapshot() Snapshot {
+	snap, _ := d.static()
+	snap.Known = false
+	return snap
+}
+
+// static lists the static sources, one per address, and the address each is at.
+func (d *Discovery) static() (Snapshot, map[string]string) {
+	snap := Snapshot{Sources: map[string]Source{}, Known: true}
+	static := append([]Source(nil), d.Static...)
+	sort.Slice(static, func(i, j int) bool { return static[i].Name < static[j].Name })
+	staticAt := map[string]string{}
+	for _, s := range static {
+		s.Static = true
+		ep := hostcheck.Endpoint(s.Address)
+		if prev, dup := staticAt[ep]; dup {
+			snap.Duplicates = append(snap.Duplicates, Duplicate{Name: s.Name, Of: prev})
+			continue
+		}
+		staticAt[ep] = s.Name
+		snap.Sources[s.Name] = s
+	}
+
+	return snap, staticAt
+}
+
+func orDefault(d, def time.Duration) time.Duration {
+	if d > 0 {
+		return d
+	}
+	return def
+}
+
+func (d *Discovery) query(ctx context.Context) ([]*classad.ClassAd, error) {
+	constraint := DefaultConstraint
+	if c := strings.TrimSpace(d.Constraint); c != "" && c != DefaultConstraint {
+		constraint = "(" + c + ") && " + DefaultConstraint
+	}
+	qctx, cancel := context.WithTimeout(ctx, orDefault(d.QueryTimeout, DefaultQueryTimeout))
+	defer cancel()
+	ads, err := d.Collector.Query(qctx, "Any", constraint, sourceProjection)
+	if err != nil {
+		return ads, fmt.Errorf("querying the collector: %w", err)
+	}
+	return ads, nil
+}
+
+// candidates reads the ads and combines them, with no DNS lookup: one per daemon, sorted by name.
+func (d *Discovery) candidates(ads []*classad.ClassAd, snap *Snapshot) []Source {
+	byName := map[string][]Source{}
+	for _, ad := range ads {
+		s, rej, ok := sourceOf(ad)
+		if rej != nil {
+			snap.Rejected = append(snap.Rejected, *rej)
+		}
+		if ok {
+			byName[s.Name] = append(byName[s.Name], s)
+		}
+	}
+	// One source name, one address.
+	byDaemon := map[string][]Source{}
+	for name, ss := range byName {
+		ep := hostcheck.Endpoint(ss[0].Address)
+		same := true
+		for _, s := range ss[1:] {
+			same = same && hostcheck.Endpoint(s.Address) == ep && strings.EqualFold(s.Host, ss[0].Host)
+		}
+		if !same {
+			for _, s := range ss {
+				snap.Rejected = append(snap.Rejected, Rejection{Name: name, Address: s.Address, Reason: RejectAmbiguous,
+					Detail: fmt.Sprintf("%d ads give this source name from different addresses", len(ss))})
+			}
+			continue
+		}
+		byDaemon[ep] = append(byDaemon[ep], ss[0])
+	}
+	// One address, one Machine; one source for all its ads.
+	var out []Source
+	for ep, ss := range byDaemon {
+		sort.Slice(ss, func(i, j int) bool { return ss[i].Name < ss[j].Name })
+		host := strings.ToLower(ss[0].Host)
+		ambiguous := false
+		for _, s := range ss[1:] {
+			ambiguous = ambiguous || strings.ToLower(s.Host) != host
+		}
+		if ambiguous {
+			for _, s := range ss {
+				snap.Rejected = append(snap.Rejected, Rejection{Name: s.Name, Address: s.Address, Reason: RejectAmbiguous,
+					Detail: "ads with different Machines give the address " + ep})
+			}
+			continue
+		}
+		out = append(out, ss[0])
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
 // sourceOf reads one collector ad. ok is false for an ad that is not followed; rej says why when
 // it is a rejection rather than an ad that is not a source at all.
-func (d *Discovery) sourceOf(ctx context.Context, ad *classad.ClassAd) (s Source, rej *Rejection, ok bool) {
+func sourceOf(ad *classad.ClassAd) (s Source, rej *Rejection, ok bool) {
 	name, _ := ad.EvaluateAttrString("Name")
 	myType, _ := ad.EvaluateAttrString("MyType")
 	s.Address, _ = ad.EvaluateAttrString("MyAddress")
@@ -228,11 +316,12 @@ func (d *Discovery) sourceOf(ctx context.Context, ad *classad.ClassAd) (s Source
 		s.Host = hostcheck.HostPart(name)
 	}
 	s.Name = s.Subsys + "/" + strings.ToLower(name)
+	if !strings.EqualFold(hostcheck.HostPart(name), s.Host) {
+		return s, &Rejection{Name: s.Name, Address: s.Address, Reason: RejectNameMismatch,
+			Detail: fmt.Sprintf("the Name %q is not on the Machine %q", name, s.Host)}, false
+	}
 	if s.Address == "" {
 		return s, &Rejection{Name: s.Name, Reason: RejectNoAddress, Detail: "the ad has no MyAddress"}, false
-	}
-	if why, valid := hostcheck.Validate(ctx, s.Address, s.Host, d.Resolve); !valid {
-		return s, &Rejection{Name: s.Name, Address: s.Address, Reason: RejectHostMismatch, Detail: why}, false
 	}
 	return s, nil, true
 }

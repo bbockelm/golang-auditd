@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ type settings struct {
 	constraint       string // "" when discovery is off
 	static           []collect.Source
 	tokenFile        string
+	reverseDNS       bool
 	discoverInterval time.Duration
 	stateInterval    time.Duration
 	statusInterval   time.Duration
@@ -53,7 +55,23 @@ func resolveSettings(cfg *config.Config) (s settings, bad []string, err error) {
 		return s, nil, errors.New("AUDITD_SOURCES_CONSTRAINT needs a collector to query (COLLECTOR_HOST is unset)")
 	}
 	s.constraint = c
+	s.reverseDNS = true
+	if v := get(cfg, "AUDITD_SOURCES_REVERSE_DNS"); v != "" {
+		switch strings.ToLower(v) {
+		case "true", "yes", "1":
+		case "false", "no", "0":
+			s.reverseDNS = false
+		default:
+			bad = append(bad, "AUDITD_SOURCES_REVERSE_DNS="+v)
+		}
+	}
+	seen := map[string]string{}
 	for _, name := range strings.FieldsFunc(get(cfg, "AUDITD_SOURCES"), func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+		if prev, dup := seen[strings.ToUpper(name)]; dup {
+			// Their settings are one set: HTCondor configuration names are case-insensitive.
+			return s, nil, fmt.Errorf("AUDITD_SOURCES lists %q and %q, which differ only in case", prev, name)
+		}
+		seen[strings.ToUpper(name)] = name
 		p := "AUDITD_SOURCE_" + strings.ToUpper(name) + "_"
 		addr := get(cfg, p+"ADDRESS")
 		if addr == "" {
@@ -115,7 +133,7 @@ func resolveSettings(cfg *config.Config) (s settings, bad []string, err error) {
 // signature changes whenever a setting that needs the collector restarted changes.
 func (s settings) signature() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s|%s|%s|%s|%v|%v|%v|%v|", s.db, s.pool, s.constraint, s.tokenFile,
+	fmt.Fprintf(&b, "%s|%s|%s|%s|%t|%v|%v|%v|%v|", s.db, s.pool, s.constraint, s.tokenFile, s.reverseDNS,
 		s.discoverInterval, s.stateInterval, s.statusInterval, s.archive)
 	for _, src := range s.static {
 		fmt.Fprintf(&b, "%s=%s,%s,%s,%s;", src.Name, src.Address, src.Host, src.Subsys, src.DaemonName)
@@ -140,7 +158,7 @@ func parseSeconds(v string) (float64, bool) {
 		v = strings.TrimSuffix(v, "s")
 	}
 	f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-	if err != nil || f != f { // NaN
+	if err != nil || math.IsNaN(f) || math.IsInf(f*mult, 0) {
 		return 0, false
 	}
 	return f * mult, true
@@ -167,7 +185,7 @@ func parseBytes(v string) (int64, bool) {
 		}
 	}
 	n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
-	if err != nil {
+	if err != nil || n > math.MaxInt64/mult || n < math.MinInt64/mult {
 		return 0, false
 	}
 	return n * mult, true
