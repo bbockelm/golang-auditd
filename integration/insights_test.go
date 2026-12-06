@@ -27,6 +27,7 @@ func (c staticCollector) Query(context.Context, string, string, []string) ([]*cl
 // HTCondorDB, with auditd the owner of every table. Full-text search is checked when the
 // HTCondorDB evaluates textMatch; against one that does not, the search must say so rather than
 // fail. Build htcondordb against a classad version with textMatch to cover both (see the README).
+//nolint:gocyclo // one HTCondorDB process, many checks
 func TestInsightsAgainstHTCondorDB(t *testing.T) {
 	if testing.Short() {
 		t.Skip("starts an HTCondorDB process")
