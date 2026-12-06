@@ -1,3 +1,10 @@
 build/
 /dist/
 /packaging/staging/
+/web/ui/dist/*
+!/web/ui/dist/.keep
+/web/frontend/node_modules/
+/web/frontend/.next/
+/web/frontend/out/
+/web/frontend/next-env.d.ts
+/web/frontend/*.tsbuildinfo
