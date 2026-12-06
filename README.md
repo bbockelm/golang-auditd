@@ -1,6 +1,6 @@
 # golang-auditd
 
-`htcondor-auditd` collects the audit journals of Go HTCondor daemons into an HTCondorDB, keeps summaries of them that outlast the raw records, and keeps an inventory of the pool's daemons. `htcondor-audit-query` answers common audit questions from what it collected, through the `query` package, which an HTTP API, a web UI or an MCP server can use as well.
+`htcondor-auditd` collects the audit journals of Go HTCondor daemons into an HTCondorDB, keeps summaries of them that outlast the raw records, and keeps an inventory of the pool's daemons. `htcondor-audit-query` answers common audit questions from what it collected, through the `query` package, which an HTTP API, a web UI or an MCP server can use as well. `htcondor-audit-bridge` turns a C++ condor_schedd's audit log into a journal auditd can collect.
 
 ## How it fits
 
@@ -23,10 +23,10 @@ A host whose records auditd has not collected keeps them only in its own journal
 ## Install
 
 ```sh
-make build        # build/htcondor-auditd, build/htcondor-audit-query
+make build        # build/htcondor-auditd, build/htcondor-audit-query, build/htcondor-audit-bridge
 ```
 
-Install `htcondor-auditd` where condor_master can start it, for example `/usr/sbin`, and `htcondor-audit-query` on the path.
+Install `htcondor-auditd` where condor_master can start it, for example `/usr/sbin`, and `htcondor-audit-query` on the path. Install `htcondor-audit-bridge` on access points that run the C++ schedd.
 
 ## Configure
 
@@ -122,6 +122,92 @@ Intervals and ages take seconds or a unit: `90`, `5m`, `2h`, `400d`, `1w`. Sizes
 A reconfigure (`condor_reconfig`, SIGHUP) that changes any of these restarts collection; every source resumes from its cursor.
 
 auditd is a daemon built on golang-htcondor's `daemon` package, so the usual per-daemon settings apply: `AUDITD_LOG`, `MAX_AUDITD_LOG`, `AUDITD_DEBUG`, `ALLOW_*`, `SEC_*`. It keeps an audit journal of its own (`AUDITD_AUDIT_LOG`) and serves it over `AUDIT_READ`; list auditd as a static source to collect it.
+
+## C++ schedds: htcondor-audit-bridge
+
+A C++ condor_schedd keeps no journal. It writes an audit log (`SCHEDD_AUDIT_LOG`) with dprintf. `htcondor-audit-bridge` runs beside it, follows that log, converts each entry into a journal record, and serves its journal over `AUDIT_READ`. auditd discovers it as it discovers a Go daemon.
+
+### What it records
+
+| Audit log line (C++ source) | Record |
+|---|---|
+| `Command=…, peer=…` then `AuthMethod=…, AuthId=…, CondorId=…` (schedd.cpp, `AuditLogNewConnection`) | `authz.allowed`: `Peer`, `User` (CondorId), `AuthenticatedAs` (AuthId), `AuthMethod`, `Command`, `Levels` |
+| the same, then `Authorization Denied` | `authz.denied`, `Reason` `level_not_granted` |
+| `Command=…` then `Authentication Failed, MethodsTried=…` | `auth.attempt`, `Outcome` `failure`, `Reason` `auth_failed`, `AuthMethod` the methods tried |
+| `Remote entity presented valid token with payload {…}.` (condor_auth_passwd.cpp) | `auth.attempt` success, `AuthMethod` `IDTOKENS`, `Credential` (issuer, subject, jti, scopes, expiry) |
+| `Submitting new job C.P` (qmgmt_receivers.cpp) | `app.schedd.new_job` |
+| `Set Attribute for job C.P, A = V` | `app.schedd.set_attribute`: `Details.Attribute`, `Details.Value` |
+| `Set Attribute By Constraint X, A = V` | `app.schedd.set_attribute_by_constraint`: `Details.Constraint` too |
+| `Set Timer Attribute for job C.P, attr_name = A, duration = N` | `app.schedd.set_timer_attribute` |
+| `<Action> jobs …`, `<Action> by constraint …`, and `Finished …` (schedd.cpp, `actOnJobs`) | `app.schedd.hold_jobs`, `release_jobs`, `remove_jobs` (`Force` for Remove-Force), `vacate_jobs` (`Fast`), `suspend_jobs`, `continue_jobs`, `clear_dirty_attrs`, `transfer_and_remove_jobs`; `Details.Stage` `requested` or `finished` |
+| `Transferring files for jobs …`, `spoolJobFiles(): started worker process`, `Transfer completed`, `Error received from client` | `app.schedd.transfer_files` |
+| `Received proxy for job C.P` and its `proxy …:` lines (`AuditLogJobProxy`) | one `app.schedd.proxy_received` |
+| `updateGSICred(N): read job id C.P`, `Refresh GSI cred for job C.P …` | `app.schedd.proxy_refreshed` |
+| `GET_JOB_CONNECT_INFO for job C.P`, `GET_JOB_CONNECT_INFO failed: …` | `app.schedd.job_connect_info` |
+| `Token Issued: {…}` (condor_auth_passwd.cpp), `Collector … token request … issued.` | `app.token.issued`: `Details.Kind` `idtoken` or `collector_token` |
+| The schedd refusing a request (`spoolJobFiles(): …`, `actOnJobs: …`, `updateGSICred(…`, `init_user_ids() failed …`, …) | `app.schedd.request_failed`, `Error` the message |
+| Anything else | `app.bridge.unparsed`: the message's SHA-256 and length, not its text |
+
+Each line's `(cid:N)` names the connection it is about. Application records take `Actor` and `Peer` from that connection's `CondorId` and peer, carry `Details.ConnectionId`, and `Subject` is the job id when a line names one job. A line whose connection the bridge never saw has `Details.ConnectionUnknown`.
+
+Values are withheld (`Details.ValueWithheld`, no `Value`) for HTCondor's private attributes (`ClaimId`, `TransferKey`, `Capability`, `_condor_priv*`), for any attribute whose name contains token, password, passwd, secret, claimid, capability, privatekey or credential, and for those in `AUDIT_BRIDGE_SECRET_ATTRS`. Token lines contribute named claims only.
+
+Every record carries the schedd's identity: `Host` (`FULL_HOSTNAME`), `Subsys` `SCHEDD` and `DaemonName` (the schedd's name). Application records carry `Details.Bridge = true`. Cedar-type records (`authz.*`, `auth.attempt`) have no `Details`; the stream itself is marked by `app.bridge.started` at each start and by `AuditBridge = true` in the bridge's collector ad.
+
+The bridge also writes `app.bridge.started` and `app.bridge.discontinuity` (`Details.Found`: `truncated`, `replaced`, `rotated_away`, `source_changed`, `state_lost`).
+
+### What it cannot record
+
+Only what the C++ log has. There are no handshake, session or resumption events, no commands outside the schedd's audited list (job-queue writes, job actions, spooling, credentials, job connect, token requests), and no queue changes made by the schedd's own daemons unless they ask to be logged. `authz.allowed` and `authz.denied` give the level the C++ schedd registers the command at; a denial's real cause is not in the log. Records from the bridge's own command socket are not journaled.
+
+### Integrity
+
+The hash chain starts at the bridge. The C++ log is plain text: a line changed, added or removed before the bridge read it cannot be detected. Run the bridge continuously, so that window is a poll interval. A gap the bridge can see (the file truncated or replaced, or rotated away before it was read) becomes `app.bridge.discontinuity`.
+
+### Following the log
+
+The C++ schedd rotates its audit log by renaming it to `.old` (`MAX_NUM_SCHEDD_AUDIT_LOG = 1`) or to an ISO timestamp, then starting a new file. The bridge keeps the file it is reading open, reads it to its end once the path names a new file, then reads any rotated files after it, oldest first, then the new file. Files are identified by device, inode and the SHA-256 of their first 1 KiB.
+
+Its place is in a state file: the file's identity, the offset, the connection table, and the journal's head. Before each batch it saves the batch's intent; after a restart it counts how many of the batch's records the journal holds and writes only the rest. A restart neither repeats nor skips a record.
+
+### Configure
+
+On the schedd, the audit log must be on. It is by default (`SCHEDD_AUDIT_LOG = $(LOG)/SchedAuditLog`); a configuration that sets it empty turns it off.
+
+Run the bridge under condor_master on the same host:
+
+```conf
+DAEMON_LIST = $(DAEMON_LIST) AUDIT_BRIDGE
+AUDIT_BRIDGE = /usr/sbin/htcondor-audit-bridge
+# auditd reads the bridge's journal:
+ALLOW_DAEMON = $(ALLOW_DAEMON) auditd@example.org
+```
+
+It drops to the condor user, which owns the schedd's log, as other daemons do.
+
+| Setting | Default | |
+|---|---|---|
+| `AUDIT_BRIDGE_SOURCE_LOG` | `$(SCHEDD_AUDIT_LOG)` | The C++ audit log to follow. |
+| `AUDIT_BRIDGE_AUDIT_LOG` | `$(LOG)/AuditBridgeAuditLog` | The bridge's journal. `MAX_AUDIT_BRIDGE_AUDIT_LOG`, `MAX_NUM_AUDIT_BRIDGE_AUDIT_LOG` and `AUDIT_LOG_COMPRESS` apply as for any journal. |
+| `AUDIT_BRIDGE_STATE_FILE` | `.AuditBridgeAuditLog.bridgestate` beside the journal | Where the bridge keeps its place. |
+| `AUDIT_BRIDGE_POLL_INTERVAL` | `1` | Seconds between checks of the log. |
+| `AUDIT_BRIDGE_SCHEDD_NAME` | `SCHEDD_NAME` with `@$(FULL_HOSTNAME)` added, else `FULL_HOSTNAME` | `DaemonName` in the records. Set it for a schedd run with a local name. |
+| `AUDIT_BRIDGE_SCHEDD_HOST` | `$(FULL_HOSTNAME)` | `Host` in the records. |
+| `AUDIT_BRIDGE_SECRET_ATTRS` | none | More job attributes whose values are withheld. |
+| `DEBUG_TIME_FORMAT`, `LOGS_USE_TIMESTAMP` | as for the schedd | How the log's timestamps are read. |
+
+`AUDIT_COMMAND_LEVELS` does not apply: every connection line the schedd logged is recorded. The usual daemon settings apply too (`AUDIT_BRIDGE_LOG`, `AUDIT_BRIDGE_DEBUG`, `ALLOW_*`, `SEC_*`). Settings are read at start.
+
+The bridge advertises a `MyType = "AuditBridge"` ad with `AuditStreamId`, `AuditSeqHead`, `AuditSeqOldest`, `AuditBridge = true`, `AuditBridgeSubsys`, `AuditBridgeDaemonName` and `AuditBridgeSourceLog`. auditd stores each row with the identity of the ad it verified, so a discovered bridge's rows have `Subsys` `AUDITBRIDGE` and the bridge's `Name`; the schedd's are in the journal lines and `AuditBridgeDaemonName`. To store them under the schedd's identity, list the bridge as a static source instead:
+
+```conf
+AUDITD_SOURCES = $(AUDITD_SOURCES) ap9bridge
+# The MyAddress of the bridge's ad (condor_status -any -af MyAddress -constraint 'MyType == "AuditBridge"').
+AUDITD_SOURCE_AP9BRIDGE_ADDRESS = <10.0.0.9:9618?sock=...>
+AUDITD_SOURCE_AP9BRIDGE_HOST = ap9.example.org
+AUDITD_SOURCE_AP9BRIDGE_SUBSYS = SCHEDD
+AUDITD_SOURCE_AP9BRIDGE_DAEMON_NAME = ap9.example.org
+```
 
 ## Sources
 
@@ -362,6 +448,8 @@ The unit tests use a real dbrpc server over an in-process catalog (`internal/dbt
 |---|---|
 | `cmd/htcondor-auditd` | The daemon: settings, reconfigure, metrics endpoint. |
 | `cmd/htcondor-audit-query` | The query tool. |
+| `cmd/htcondor-audit-bridge` | The bridge daemon for C++ schedds. |
+| `bridge` | The C++ audit log parser and follower. |
 | `collect` | Discovery, one runner per source, `audit_sources` rows, metrics, status. |
 | `ingest` | The checks, and the rows a line becomes. |
 | `store` | The HTCondorDB connection, tables, de-duplicating archive writer, cursor codec. |
