@@ -1,0 +1,46 @@
+name: Test
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Build, vet and test
+    runs-on: ubuntu-latest
+    steps:
+    - name: Check out code
+      uses: actions/checkout@v4
+
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version-file: go.mod
+        check-latest: true
+
+    - name: Build
+      run: go build ./...
+
+    - name: Vet
+      run: go vet ./...
+
+    # Builds htcondordb so the integration test runs against a real one. If htcondordb's main
+    # does not build, the integration test skips (and says so) rather than failing this job.
+    - name: Build htcondordb for the integration test
+      continue-on-error: true
+      run: |
+        git clone --depth 1 https://github.com/htcondor/htcondordb "$RUNNER_TEMP/htcondordb"
+        (cd "$RUNNER_TEMP/htcondordb" && GOWORK=off go build -buildvcs=false -o "$RUNNER_TEMP/bin/htcondordb" ./cmd/htcondordb)
+        echo "AUDITD_TEST_HTCONDORDB=$RUNNER_TEMP/bin/htcondordb" >> "$GITHUB_ENV"
+
+    - name: Test
+      run: go test -race -count=1 ./...
