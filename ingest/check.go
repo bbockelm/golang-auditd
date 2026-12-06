@@ -414,6 +414,7 @@ func (c *Checker) stamp(ad *classad.ClassAd) {
 
 func (c *Checker) recordRow(ad *classad.ClassAd, lineHash string) *classad.ClassAd {
 	c.stamp(ad)
+	Derive(ad)
 	ad.InsertAttrString(AttrLineHash, lineHash)
 	return ad
 }

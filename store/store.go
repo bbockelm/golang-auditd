@@ -20,15 +20,37 @@ import (
 const (
 	TableAudit   = "audit"         // archive: one row per record, plus check rows
 	TableSources = "audit_sources" // mutable: one row per source, keyed by its name
+
+	// Summaries (package summary), mutable, one row per period and group.
+	TableHourly      = "audit_hourly"
+	TablePeerDaily   = "audit_peer_daily"
+	TableIdentDaily  = "audit_identity_daily"
+	TableCredDaily   = "audit_credential_daily"
+	TableSessionIdx  = "audit_session_index"
+	TableActorDaily  = "audit_actor_daily"
+	TableRollupState = "audit_rollup_state"
+
+	// The collector inventory (package inventory).
+	TableInventory        = "inventory"         // mutable: one row per daemon
+	TableInventoryChanges = "inventory_changes" // archive: appear, disappear, version and OS changes
 )
 
-// Tables are the tables auditd writes. The HTCondorDB should make auditd their only writer
-// (HTCONDORDB_TABLE_AUDIT_OWNER, HTCONDORDB_TABLE_AUDIT_SOURCES_OWNER).
-func Tables() []string { return []string{TableAudit, TableSources} }
+// Tables are the tables auditd writes. The HTCondorDB should make auditd their only writer, with
+// HTCONDORDB_TABLE_<NAME>_OWNER for each.
+func Tables() []string {
+	return []string{TableAudit, TableSources, TableHourly, TablePeerDaily, TableIdentDaily, TableCredDaily,
+		TableSessionIdx, TableActorDaily, TableRollupState, TableInventory, TableInventoryChanges}
+}
+
+// SummaryTables are the summary tables, in the order they are computed.
+func SummaryTables() []string {
+	return []string{TableHourly, TablePeerDaily, TableIdentDaily, TableCredDaily, TableSessionIdx, TableActorDaily}
+}
 
 var (
 	auditCategorical = []string{audit.AttrStreamID, ingest.AttrSource, audit.AttrHost, audit.AttrSubsys, audit.AttrDaemonName,
-		audit.AttrType, audit.AttrOutcome, audit.AttrAuthenticatedAs, audit.AttrUser, audit.AttrSessionRef, audit.AttrPeer}
+		audit.AttrType, audit.AttrOutcome, audit.AttrAuthenticatedAs, audit.AttrUser, audit.AttrSessionRef, audit.AttrPeer,
+		ingest.AttrPeerHost, ingest.AttrIdentity, ingest.AttrCredKey, audit.AttrActor}
 	auditValue = []string{audit.AttrSeq}
 	// IngestTime is what retention measures (Unix seconds); Time (nanoseconds) narrows reads by
 	// when the event happened.
@@ -44,7 +66,8 @@ type ArchiveOptions struct {
 }
 
 func (o ArchiveOptions) config() db.ArchiveConfig {
-	cfg := db.ArchiveConfig{CategoricalAttrs: auditCategorical, ValueAttrs: auditValue, ZoneAttrs: auditZones}
+	cfg := db.ArchiveConfig{CategoricalAttrs: auditCategorical, ValueAttrs: auditValue, ZoneAttrs: auditZones,
+		TextIndexes: TextIndexes()}
 	r := collections.Retention{}
 	if o.MaxBytes > 0 {
 		r.MaxBytes, r.EvictByAttr = o.MaxBytes, ingest.AttrIngestTime
@@ -87,6 +110,48 @@ func (s *Store) EnsureTables(ctx context.Context) error {
 			if err := c.CreateTable(ctx, TableSources); err != nil {
 				return fmt.Errorf("creating table %s: %w", TableSources, err)
 			}
+		}
+		return nil
+	})
+}
+
+// Do runs fn with the HTCondorDB client, as Conn.Do does.
+func (s *Store) Do(ctx context.Context, fn func(context.Context, *dbrpc.Client) error) error {
+	return s.conn.Do(ctx, fn)
+}
+
+// EnsureTable creates a mutable table if it does not exist.
+func (s *Store) EnsureTable(ctx context.Context, names ...string) error {
+	return s.conn.Do(ctx, func(ctx context.Context, c *dbrpc.Client) error {
+		tables, err := c.Tables(ctx)
+		if err != nil {
+			return fmt.Errorf("listing tables: %w", err)
+		}
+		for _, name := range names {
+			if slices.Contains(tables, name) {
+				continue
+			}
+			if err := c.CreateTable(ctx, name); err != nil {
+				return fmt.Errorf("creating table %s: %w", name, err)
+			}
+		}
+		return nil
+	})
+}
+
+// EnsureArchive creates an archive with cfg if it does not exist. An existing archive keeps its
+// configuration.
+func (s *Store) EnsureArchive(ctx context.Context, name string, cfg db.ArchiveConfig) error {
+	return s.conn.Do(ctx, func(ctx context.Context, c *dbrpc.Client) error {
+		archives, err := c.ArchiveTables(ctx)
+		if err != nil {
+			return fmt.Errorf("listing archives: %w", err)
+		}
+		if slices.Contains(archives, name) {
+			return nil
+		}
+		if err := c.CreateArchiveTable(ctx, name, cfg); err != nil {
+			return fmt.Errorf("creating archive %s: %w", name, err)
 		}
 		return nil
 	})
