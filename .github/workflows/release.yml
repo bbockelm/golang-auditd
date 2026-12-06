@@ -1,0 +1,140 @@
+name: Release
+
+# Builds htcondor-auditd, htcondor-audit-query and htcondor-audit-bridge for
+# linux and darwin (amd64 + arm64), packages the htcondor-auditd and
+# htcondor-audit-bridge RPMs per Linux architecture, and attaches everything to
+# a GitHub release when the release is published (`gh release create`, or the
+# web UI). Pushing a tag alone does nothing.
+#
+# A manual run (workflow_dispatch) builds the same files and uploads them as a
+# workflow artifact WITHOUT touching any release, so the packaging can be
+# exercised without cutting one.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Build binaries, RPMs and upload
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # upload the release's assets
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # rpm-version.sh falls back to `git describe`, which needs history.
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          check-latest: true
+          # The newest release, which is what ships. The go.mod floor is
+          # exercised by the Test workflow, not here.
+          go-version: '1.27'
+          cache: true
+
+      - name: Determine version
+        id: ver
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == release ]]; then
+            version="${RELEASE_TAG}"
+          else
+            # A dispatch is not a release; mark the files so one cannot be
+            # mistaken for one.
+            version="dev-$(git rev-parse --short HEAD)"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      # The web interface (web/frontend) is built into htcondor-auditd when the
+      # tree has it. Without it, build-frontend.sh says so and succeeds, and
+      # the binaries are built without it.
+      - name: Set up Node (web interface)
+        if: hashFiles('web/frontend/package.json') != ''
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/frontend/package-lock.json
+
+      - name: Build web interface
+        run: packaging/build-frontend.sh
+
+      # build-binaries.sh builds with CGO_ENABLED=0 (and -tags embed_frontend
+      # when the web interface is staged), then runs packaging/check-static.sh
+      # on every binary: it reads the build settings recorded in the binary and
+      # the ELF headers, so a build that lost CGO_ENABLED fails here instead of
+      # on an administrator's host.
+      - name: Build binaries (linux, darwin; amd64, arm64)
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            os="${target%/*}"; arch="${target#*/}"
+            name="golang-auditd_${VERSION}_${os}_${arch}"
+            stage="dist/${name}"
+            packaging/build-binaries.sh "${os}" "${arch}" "${stage}"
+            cp README.md LICENSE "${stage}/"
+            cp packaging/htcondor-auditd.conf "${stage}/htcondor-auditd.conf.example"
+            cp packaging/htcondor-audit-bridge.conf "${stage}/htcondor-audit-bridge.conf.example"
+          done
+          ls -l dist
+
+      - name: Install nfpm (version pinned in .github/tools)
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          (cd .github/tools && GOWORK=off go build -o "$RUNNER_TEMP/bin/nfpm" github.com/goreleaser/nfpm/v2/cmd/nfpm)
+
+      # Linux only: an RPM of a Darwin binary would install and not run. Built
+      # from the binaries the step above checked, not from a second build.
+      - name: Build RPMs (amd64, arm64)
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            NFPM="$RUNNER_TEMP/bin/nfpm" packaging/build-rpm.sh \
+              "dist/golang-auditd_${VERSION}_linux_${arch}" "${arch}" "${VERSION}" dist
+          done
+          ls -l dist/*.rpm
+
+      - name: Package tarballs and checksums
+        run: |
+          set -euo pipefail
+          for d in dist/golang-auditd_*/; do
+            name="$(basename "${d}")"
+            tar -czf "dist/${name}.tar.gz" -C dist "${name}"
+            rm -rf "${d}"
+          done
+          (cd dist && sha256sum -- *.tar.gz *.rpm > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: golang-auditd-${{ steps.ver.outputs.version }}
+          path: dist/*
+          if-no-files-found: error
+
+      # Only for a published release. Uses the runner's gh CLI, no third-party
+      # action. --clobber makes a re-run replace what an earlier run uploaded.
+      - name: Upload assets to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          gh release upload "${RELEASE_TAG}" dist/*.tar.gz dist/*.rpm dist/SHA256SUMS.txt \
+            --repo "${GITHUB_REPOSITORY}" --clobber

@@ -1,0 +1,32 @@
+# Keeps the release tooling current: the SHA-pinned GitHub Actions, the CI tool
+# module (nfpm) and the Dockerfile's base images. Each is one weekly PR.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "ci(deps)"
+
+  - package-ecosystem: "gomod"
+    directory: "/.github/tools"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "ci(deps)"
+
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      docker:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "ci(deps)"

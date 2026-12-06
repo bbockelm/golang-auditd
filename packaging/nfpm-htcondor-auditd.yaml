@@ -1,0 +1,63 @@
+# Package definition for htcondor-auditd, built by packaging/build-rpm.sh.
+name: htcondor-auditd
+arch: ${PKG_ARCH}
+platform: linux
+version: ${PKG_VERSION}
+release: ${PKG_RELEASE}
+version_schema: none
+section: admin
+priority: optional
+maintainer: ${PKG_MAINTAINER}
+description: |
+  Audit trail collector for HTCondor.
+
+  htcondor-auditd follows the audit journals of HTCondor daemons over
+  AUDIT_READ, checks each journal's hash chain, and stores the records,
+  summaries of them and an inventory of the pool's daemons in an
+  HTCondorDB. htcondor-audit-query answers common audit questions from
+  what it stored. The daemon runs under condor_master.
+vendor: ${PKG_VENDOR}
+homepage: https://github.com/bbockelm/golang-auditd
+license: Apache-2.0
+
+depends:
+  # Started by condor_master and reads the pool configuration.
+  - condor
+
+contents:
+  # Staged by build-rpm.sh: nfpm expands environment variables in scalar
+  # fields but globs contents.src literally, so a ${...} here finds no files.
+  # These paths and build-rpm.sh's stage directory are one fact written twice.
+  - src: packaging/staging/htcondor-auditd
+    dst: /usr/sbin/htcondor-auditd
+    file_info:
+      mode: 0755
+
+  # The query tool is for people, so it goes where people's PATH looks.
+  - src: packaging/staging/htcondor-audit-query
+    dst: /usr/bin/htcondor-audit-query
+    file_info:
+      mode: 0755
+
+  - src: packaging/htcondor-auditd.conf
+    dst: /etc/condor/config.d/50-htcondor-auditd.conf
+    type: config|noreplace
+    file_info:
+      mode: 0644
+
+  - src: README.md
+    dst: /usr/share/doc/htcondor-auditd/README.md
+    type: doc
+    file_info:
+      mode: 0644
+
+  - src: LICENSE
+    dst: /usr/share/licenses/htcondor-auditd/LICENSE
+    type: license
+    file_info:
+      mode: 0644
+
+rpm:
+  group: System Environment/Daemons
+  # Compression every EL8+ host can read.
+  compression: gzip
