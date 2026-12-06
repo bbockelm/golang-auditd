@@ -1,6 +1,6 @@
 # golang-auditd
 
-`htcondor-auditd` collects the audit journals of Go HTCondor daemons into an HTCondorDB, keeps summaries of them that outlast the raw records, and keeps an inventory of the pool's daemons. `htcondor-audit-query` answers common audit questions from what it collected, through the `query` package, which an HTTP API, a web UI or an MCP server can use as well. `htcondor-audit-bridge` turns a C++ condor_schedd's audit log into a journal auditd can collect.
+`htcondor-auditd` collects the audit journals of Go HTCondor daemons into an HTCondorDB, keeps summaries of them that outlast the raw records, and keeps an inventory of the pool's daemons. `htcondor-audit-query` answers common audit questions from what it collected, through the `query` package. With `AUDITD_HTTP_ADDRESS` set, auditd also serves those answers as a web interface, a JSON API and an MCP endpoint, behind sign-in at your OpenID provider. `htcondor-audit-bridge` turns a C++ condor_schedd's audit log into a journal auditd can collect.
 
 ## How it fits
 
@@ -11,11 +11,16 @@
                                                                                                     │
                                                                        htcondor-audit-query ◀───────┤
                                                                        Kafka exporter ◀─────────────┘
+
+  browser ─── OIDC sign-in ──┐
+  MCP client ─ OAuth 2.1 ────┼── HTTPS ──▶ htcondor-auditd web tier ── query.Querier ──▶ HTCondorDB (reads)
+  script ──── session cookie ┘             (AUDITD_HTTP_ADDRESS)
 ```
 
 - **Daemons.** Every daemon built on golang-htcondor's `daemon` package keeps an audit journal: one hash-chained ClassAd per security event (handshakes, authentication, sessions, authorization decisions) and per application event, in rotating files beside its log. It serves the journal read-only over the CEDAR command `AUDIT_READ` (74008) at DAEMON level, and publishes `AuditStreamId`, `AuditSeqHead` and `AuditSeqOldest` in its collector ad.
 - **auditd.** Finds sources in the collector and in its configuration, and follows each journal over `AUDIT_READ`. It checks the hash chain as records arrive, and stores each record in the HTCondorDB. It keeps no local state: each source's cursor is a row in the HTCondorDB.
 - **A dedicated HTCondorDB.** auditd is a client of an HTCondorDB, reached over dbrpc on CEDAR. Use an instance for audit data alone: the records hold user names, addresses and credential identifiers, and anyone with READ on that HTCondorDB can query them.
+- **Web interface, API and MCP.** Optional, in the same daemon (below). They read through `query.Querier` only, with their own connection and deadlines, so a slow or failing web request does not hold up collection.
 - **Exporters.** The HTCondorDB's Kafka exporter takes any table, so an exporter on `audit` ships the trail to a SIEM unchanged. The OpenSearch exporter applies the job-ad transform and exports nothing from `audit`.
 
 A host whose records auditd has not collected keeps them only in its own journal. That window is the lag (below), and it is worth alerting on.
@@ -45,9 +50,12 @@ The release also has static binaries for Linux and macOS (`golang-auditd_<versio
 
 ```sh
 make build        # build/htcondor-auditd, build/htcondor-audit-query, build/htcondor-audit-bridge
+make build-web    # the same, with auditd's web interface pages embedded (needs node and npm)
 make rpm          # both RPMs for linux/amd64 in dist/ (PKG_ARCH=arm64 for aarch64; needs nfpm, see .github/tools)
 make image        # the container image
 ```
+
+`make build` gives an auditd whose web tier serves a placeholder page in place of the interface; the JSON API and MCP work either way.
 
 Install `htcondor-auditd` where condor_master can start it, for example `/usr/sbin`, and `htcondor-audit-query` on the path. Install `htcondor-audit-bridge` on access points that run the C++ schedd.
 
@@ -447,6 +455,89 @@ A daemon that does not publish a version a term names (a C++ daemon has no `go` 
 
 `coverage` lists present daemons whose trail auditd does not have: `no_stream` (no `AuditStreamId`: a C++ daemon, which serves no `AUDIT_READ`), `no_source` (a stream, and no source at its address), and `not_live` (a source that is not following, with its state and last error).
 
+## Web interface, API and MCP
+
+With `AUDITD_HTTP_ADDRESS` set, auditd serves on one HTTPS listener:
+
+| Path | |
+|---|---|
+| `/` | The web interface: overview (failed authentication over time, top peers by failures, sources, coverage gaps), search, session timeline, credential, identities, actors, sessions resumed elsewhere, inventory (versions with filters such as `condor<24.0.5`, coverage, changes) and sources. Read-only. Every view says what it was read from: raw records, a summary (and the time it covers records through), or a table. |
+| `/api/v1/<endpoint>` | JSON, one GET endpoint per `query.Querier` method: `failed-auth`, `failed-auth-trend`, `session`, `credential`, `sources`, `search`, `peers`, `identities`, `actors`, `resumed-elsewhere`, `versions`, `coverage`, `changes`, `text-indexes`. Query parameters are the request's fields (`since=24h`, `by=user`, `limit=50`, ...); the answer is the result, `basis` included. Times are RFC 3339, or durations back from now (`90m`, `24h`, `7d`, `2w`). A request the query refuses is 400; a failing HTCondorDB 502; past the deadline 504; too many queries running 503. |
+| `/api/v1/openapi.json` | The API as an OpenAPI 3.1 document. |
+| `/mcp` | MCP over Streamable HTTP: one read-only tool per endpoint (`failed_auth`, `session`, `search`, ...), with input schemas from the request fields and output schemas from the results. |
+| `/auth/login`, `/auth/callback`, `/auth/logout`, `/auth/whoami` | Browser sign-in at the OpenID provider. |
+| `/.well-known/oauth-protected-resource[/mcp]`, `/.well-known/oauth-authorization-server`, `/oauth2/*` | OAuth 2.1 for MCP clients (below). |
+| `/healthz` | `ok`, unauthenticated. |
+
+### Who gets in
+
+Nobody anonymous. A browser signs in at the configured OpenID provider (authorization code with PKCE, a nonce, a verified ID token) and gets a session cookie (`__Host-auditd-session`: `Secure`, `HttpOnly`, `SameSite=Strict`). An MCP client follows the MCP authorization specification against auditd: protected resource metadata (RFC 9728), authorization server metadata (RFC 8414), dynamic client registration (RFC 7591) or a client ID metadata document, authorization code with PKCE S256 and a resource indicator for `/mcp` (RFC 8707), and a bearer token that `/mcp` accepts only for itself. The user authorizing the client signs in at the same OpenID provider and confirms on a consent page.
+
+Only identities in `AUDITD_WEB_ALLOWED_USERS`, or members of a group in `AUDITD_WEB_ALLOWED_GROUPS` (read from the `AUDITD_WEB_OIDC_GROUPS_CLAIM` claim), get in; anyone else gets 403. The policy is checked at sign-in, on every request, and on every token refresh.
+
+Every use is recorded in auditd's own audit journal as an application event, so the audit trail's readers are themselves audited (collect auditd's journal as a static source to keep these in the HTCondorDB too):
+
+| `Type` | When |
+|---|---|
+| `app.auditd.web.login`, `app.auditd.web.logout` | A browser signs in or out. |
+| `app.auditd.web.denied` | An identity the policy does not admit is refused (sign-in, request, or token refresh). |
+| `app.auditd.web.login_failed` | A sign-in at the provider did not complete. |
+| `app.auditd.web.view` | A page of the web interface is opened (`Subject` is the page). |
+| `app.auditd.web.query` | An API request (`Subject` is the endpoint; `Details` hold the parameters, the status and the time taken). |
+| `app.auditd.mcp.call` | An MCP tool call (likewise, with the client's id). |
+| `app.auditd.mcp.grant` | A user authorizes an MCP client (`Outcome` `success`) or declines (`denied`). |
+
+`Actor` is the user's name, `Peer` the client's address.
+
+Sessions, registered MCP clients and grants are kept in memory: restarting auditd signs everyone out, and MCP clients authorize again.
+
+### Containment
+
+The web tier runs in auditd's process. It reaches the HTCondorDB only through `query.Querier` (a test fails if the web packages import anything else of this module), on a connection of its own, with a deadline on every request (`AUDITD_WEB_REQUEST_TIMEOUT`) and at most `AUDITD_WEB_MAX_QUERIES` queries at once. A slow or failing web request does not hold up collection, which writes on its own connections (a test floods the API with stalled and failing queries while records are collected). The web tier uses auditd's identity at the HTCondorDB: auditd's WRITE grant is not narrowed for it, so its safety rests on the code reading only through `query`.
+
+### At the OpenID provider
+
+Register a confidential client whose redirect URI is `<AUDITD_WEB_PUBLIC_URL>/auth/callback`, allowed the scopes in `AUDITD_WEB_OIDC_SCOPES`, and releasing the groups claim if you use `AUDITD_WEB_ALLOWED_GROUPS`.
+
+### Settings
+
+Read at startup.
+
+| Setting | Default | |
+|---|---|---|
+| `AUDITD_HTTP_ADDRESS` | | `host:port` to serve on. Unset: no listener; auditd collects only. |
+| `AUDITD_WEB_PUBLIC_URL` | required | The `https://` origin users and MCP clients reach auditd at, no path. It is the OAuth issuer, and `/mcp` under it is the protected resource. |
+| `AUDITD_WEB_TLS_CERT`, `AUDITD_WEB_TLS_KEY` | | A certificate and key to serve TLS with. Unset (both): plain HTTP, for a reverse proxy that terminates TLS in front of auditd; bind `AUDITD_HTTP_ADDRESS` to an address only the proxy reaches. |
+| `AUDITD_WEB_TRUSTED_PROXIES` | | Addresses or CIDRs of reverse proxies whose `X-Forwarded-For` is believed, for the client address in the journal and in rate limits. |
+| `AUDITD_WEB_OIDC_ISSUER` | required | The OpenID provider's issuer URL. |
+| `AUDITD_WEB_OIDC_CLIENT_ID` | required | auditd's client at the provider. |
+| `AUDITD_WEB_OIDC_CLIENT_SECRET_FILE` | required | A file holding the client secret. Refused when other users can read it. |
+| `AUDITD_WEB_OIDC_SCOPES` | `openid profile email` | Scopes requested at the provider. |
+| `AUDITD_WEB_OIDC_USERNAME_CLAIM` | `preferred_username` | The claim that names a user (then `email`, then `sub`). `AUDITD_WEB_ALLOWED_USERS` matches it. |
+| `AUDITD_WEB_OIDC_GROUPS_CLAIM` | `groups` | The claim holding a user's groups, from the ID token or else userinfo. |
+| `AUDITD_WEB_ALLOWED_USERS` | | User names that may get in (comma or space separated; case is ignored). |
+| `AUDITD_WEB_ALLOWED_GROUPS` | | Groups whose members may get in (exact). With neither set, auditd does not start. |
+| `AUDITD_WEB_SESSION_LIFETIME` | `8h` | How long a browser session lasts. |
+| `AUDITD_WEB_ACCESS_TOKEN_LIFETIME` | `1h` | MCP access tokens. |
+| `AUDITD_WEB_REFRESH_TOKEN_LIFETIME` | `7d` | MCP refresh tokens, and the longest a grant lasts before its user signs in again. |
+| `AUDITD_WEB_REQUEST_TIMEOUT` | `60s` | Deadline of one API request or tool call. |
+| `AUDITD_WEB_MAX_QUERIES` | `4` | API requests and tool calls that may query the HTCondorDB at once; more wait, and fail with 503 at their deadline. |
+
+The HTCondorDB is the one auditd writes (`AUDITD_HTCONDORDB`), read with auditd's identity. `AUDITD_MAX_AGE` tells the queries how far back raw records reach.
+
+```conf
+AUDITD_HTTP_ADDRESS = 0.0.0.0:8443
+AUDITD_WEB_PUBLIC_URL = https://audit.example.org:8443
+AUDITD_WEB_TLS_CERT = /etc/pki/tls/certs/audit.example.org.crt
+AUDITD_WEB_TLS_KEY = /etc/pki/tls/private/audit.example.org.key
+AUDITD_WEB_OIDC_ISSUER = https://cilogon.org
+AUDITD_WEB_OIDC_CLIENT_ID = cilogon:/client_id/1234
+AUDITD_WEB_OIDC_CLIENT_SECRET_FILE = /etc/condor/auditd-oidc-secret
+AUDITD_WEB_OIDC_SCOPES = openid email profile org.cilogon.userinfo
+AUDITD_WEB_OIDC_GROUPS_CLAIM = isMemberOf
+AUDITD_WEB_ALLOWED_GROUPS = CO:COU:Security:members:active
+```
+
 ## htcondor-audit-query
 
 ```
@@ -492,6 +583,8 @@ go build -o /tmp/htcondordb-bin ./cmd/htcondordb
 cd /path/to/golang-auditd && AUDITD_TEST_HTCONDORDB=/tmp/htcondordb-bin make test-integration
 ```
 
+The web interface lives in `web/frontend` (Next.js static export, React, TypeScript, Tailwind): `make frontend-test` typechecks it and runs its component tests, `make frontend` builds it into `web/ui/dist`, and `cd web/frontend && npm run dev` serves it against an auditd at `AUDITD_DEV_BACKEND` (default `https://localhost:8443`).
+
 The unit tests use a real dbrpc server over an in-process catalog (`internal/dbtest`) and a real journal served over `AUDIT_READ` (`internal/journaltest`).
 
 ### Layout
@@ -509,11 +602,15 @@ The unit tests use a real dbrpc server over an in-process catalog (`internal/dbt
 | `summary` | The summary tables: computing, catching up, retention, merging periods. |
 | `inventory` | Collector snapshots, change detection, the version filter. |
 | `dbconn` | Locating and dialing an HTCondorDB over CEDAR. |
+| `web/api` | The endpoint table: the JSON API, the OpenAPI document and the MCP tools. |
+| `web/auth` | Browser sign-in, the OAuth authorization server for MCP clients, the access policy. |
+| `web/server` | The web tier: routes, sign-in in front of everything, the access records. |
+| `web/ui`, `web/frontend` | The web interface, and its embedding. |
 
 ## Not yet
 
 - auditd does not advertise itself to the collector, so its own journal is collected only when it is listed as a static source.
 - Retention after the archive exists is changed on the HTCondorDB, not by auditd.
 - Summary queries merge rows client-side: a year of `audit_identity_daily` for a large pool is read whole.
-- An HTTP API, web UI and MCP server over `query`.
+- The web tier's sessions and MCP grants are not persisted.
 - One auditd per HTCondorDB: two would each assume they are the archive's only writer.

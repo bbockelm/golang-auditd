@@ -1,4 +1,7 @@
 # Makefile for golang-auditd: the htcondor-auditd and htcondor-audit-bridge daemons and the htcondor-audit-query tool.
+#
+# `make build` builds auditd without its web interface's pages (it serves a placeholder; the API
+# and MCP work). `make build-web` builds the web interface (needs node and npm) and embeds it.
 
 GO      ?= go
 BINDIR  ?= build
@@ -6,7 +9,10 @@ GOLANGCI_LINT ?= golangci-lint
 
 BINARIES := htcondor-auditd htcondor-audit-query htcondor-audit-bridge
 
-.PHONY: all build $(BINARIES) test test-short test-integration vet lint tidy clean
+FRONTEND := web/frontend
+WEBUI_DIST := web/ui/dist
+
+.PHONY: all build build-web frontend frontend-test $(BINARIES) test test-short test-integration vet lint tidy clean
 
 all: build
 
@@ -14,6 +20,19 @@ build: $(BINARIES)
 
 $(BINARIES):
 	$(GO) build -o $(BINDIR)/$@ ./cmd/$@
+
+# The web interface's static export, copied where web/ui embeds it from.
+frontend:
+	cd $(FRONTEND) && npm ci && npm run build
+	find $(WEBUI_DIST) -mindepth 1 ! -name .keep -delete
+	cp -R $(FRONTEND)/out/. $(WEBUI_DIST)/
+
+frontend-test:
+	cd $(FRONTEND) && npm run typecheck && npm test
+
+build-web: frontend
+	$(GO) build -tags embed_frontend -o $(BINDIR)/htcondor-auditd ./cmd/htcondor-auditd
+	$(GO) build -o $(BINDIR)/htcondor-audit-query ./cmd/htcondor-audit-query
 
 # The integration test skips unless it finds an htcondordb binary: set
 # AUDITD_TEST_HTCONDORDB (a binary) or AUDITD_TEST_HTCONDORDB_SRC (a checkout).
