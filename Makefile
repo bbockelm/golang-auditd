@@ -1,10 +1,10 @@
-# Makefile for golang-auditd: the htcondor-auditd daemon and the htcondor-audit-query tool.
+# Makefile for golang-auditd: the htcondor-auditd and htcondor-audit-bridge daemons and the htcondor-audit-query tool.
 
 GO      ?= go
 BINDIR  ?= build
 GOLANGCI_LINT ?= golangci-lint
 
-BINARIES := htcondor-auditd htcondor-audit-query
+BINARIES := htcondor-auditd htcondor-audit-query htcondor-audit-bridge
 
 .PHONY: all build $(BINARIES) test test-short test-integration vet lint tidy clean
 
