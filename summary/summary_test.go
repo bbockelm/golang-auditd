@@ -159,6 +159,11 @@ func standard() []ev {
 			cred: map[string]string{audit.CredJti: "tok-1", audit.CredIssuer: "https://iss", audit.CredSubject: "alice"}},
 		{at: at(27 * h), attrs: map[string]string{audit.AttrType: "session.ended", audit.AttrSessionRef: "sr-1",
 			audit.AttrReason: "expired"}},
+		{at: at(4 * h), attrs: map[string]string{audit.AttrType: "session.created", audit.AttrDirection: "inbound",
+			audit.AttrPeer: "192.0.2.5:7000", audit.AttrSessionRef: "sr-2", audit.AttrUser: "dave@pool"}},
+		{at: at(5 * h), attrs: map[string]string{audit.AttrType: "session.resumed", audit.AttrDirection: "inbound",
+			audit.AttrPeer: "192.0.2.5:7001", audit.AttrSessionPeer: "192.0.2.5:7000", audit.AttrSessionRef: "sr-2",
+			audit.AttrUser: "dave@pool"}},
 		{at: at(28 * h), attrs: map[string]string{audit.AttrType: "app.superuser.action", audit.AttrActor: "admin@pool",
 			audit.AttrOnBehalfOf: "condor@pool", audit.AttrTarget: "carol", audit.AttrSubject: "12.0"}},
 		{at: at(28*h + time.Minute), attrs: map[string]string{audit.AttrType: "app.superuser.action", audit.AttrActor: "admin@pool",
@@ -219,9 +224,20 @@ func TestRollup(t *testing.T) {
 		t.Errorf("credential %+v", merged)
 	}
 
-	sessions := rowsOf[SessionRow](f, store.TableSessionIdx)
-	if len(sessions) != 2 {
-		t.Fatalf("session rows %+v", sessions)
+	var sessions, same []SessionRow
+	for _, r := range rowsOf[SessionRow](f, store.TableSessionIdx) {
+		if r.SessionRef == "sr-1" {
+			sessions = append(sessions, r)
+		} else {
+			same = append(same, r)
+		}
+	}
+	if len(sessions) != 2 || len(same) != 1 {
+		t.Fatalf("session rows %+v %+v", sessions, same)
+	}
+	// Resumed from the host that created it: not elsewhere.
+	if s := same[0]; s.Resumptions != 1 || s.ResumedElsewhere || len(s.ElsewherePeers.List) != 0 || s.CreatingPeer != "192.0.2.5" {
+		t.Errorf("session resumed from its own host %+v", s)
 	}
 	s := MergeSessions(sessions)[0]
 	if s.CreatingPeer != "192.0.2.2" || s.Resumptions != 1 || !s.ResumedElsewhere ||
@@ -351,7 +367,7 @@ func TestRollupRawHorizon(t *testing.T) {
 	before := tableTexts(f)
 
 	f.clock = at(100 * time.Hour)
-	f.add(ev{at: at(5 * time.Hour), ingest: f.clock, attrs: map[string]string{audit.AttrType: "authz.denied",
+	f.add(ev{at: at(6 * time.Hour), ingest: f.clock, attrs: map[string]string{audit.AttrType: "authz.denied",
 		audit.AttrOutcome: "denied", audit.AttrPeer: "192.0.2.1:4100"}})
 	rep := f.once(f.rollup(Config{RawMaxAge: 24 * time.Hour}))
 	if rep.Skipped == 0 || rep.Pending != 0 {
@@ -392,9 +408,10 @@ func TestRawEqualsSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := MergeSessions(rowsOf[SessionRow](f, store.TableSessionIdx)); len(rawS) != 1 || rawS[0].Resumptions != s[0].Resumptions ||
-		rawS[0].ResumedElsewhere != s[0].ResumedElsewhere || rawS[0].CreatingPeer != s[0].CreatingPeer {
-		t.Errorf("sessions raw %+v summary %+v", rawS, s)
+	s := MergeSessions(rowsOf[SessionRow](f, store.TableSessionIdx))
+	slices.SortFunc(s, func(a, b SessionRow) int { return cmpStr(a.SessionRef, b.SessionRef) })
+	if len(rawS) != 2 || !reflect.DeepEqual(rawS, s) {
+		t.Errorf("sessions raw %+v\nsummary %+v", rawS, s)
 	}
 }
 
