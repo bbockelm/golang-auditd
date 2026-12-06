@@ -131,6 +131,7 @@ func (q *Querier) Search(ctx context.Context, req SearchRequest) (*SearchResult,
 
 // TextIndexesResult is the audit archive's text indexes.
 type TextIndexesResult struct {
+	Basis   Basis      `json:"basis"`
 	Present [][]string `json:"present"`
 	Missing [][]string `json:"missing"`
 	Added   bool       `json:"added,omitempty"`
@@ -143,7 +144,8 @@ func TextIndexes(ctx context.Context, db store.TextIndexDB, add bool) (*TextInde
 	if err != nil {
 		return nil, err
 	}
-	res := &TextIndexesResult{Present: st.Present, Missing: st.Missing}
+	res := &TextIndexesResult{Basis: Basis{Source: SourceTable, Table: store.TableAudit, Reason: "the archive's diagnostics"},
+		Present: st.Present, Missing: st.Missing}
 	if add && len(st.Missing) > 0 {
 		if err := store.AddTextIndexes(ctx, db, st.Missing); err != nil {
 			return res, err
