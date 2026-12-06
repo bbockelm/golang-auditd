@@ -77,13 +77,28 @@ func Resolve(fsys fs.FS, urlPath string) (string, bool) {
 	return "", false
 }
 
-// IsPage reports whether a request is for a page rather than an asset.
-func IsPage(urlPath string) bool {
-	if strings.HasPrefix(urlPath, "/_next/") {
-		return false
+// PageView reports whether a request opens a page, and which: a document load (a path with no
+// extension, or .html), or the client-side navigation that fetches a page's payload (<page>.txt
+// with the RSC header). Scripts, styles, payload segments and prefetches are not views.
+func PageView(r *http.Request) (string, bool) {
+	p := path.Clean("/" + r.URL.Path)
+	if strings.HasPrefix(p, "/_next/") || strings.HasPrefix(path.Base(p), "__next.") {
+		return "", false
 	}
-	ext := path.Ext(urlPath)
-	return ext == "" || ext == ".html"
+	switch path.Ext(p) {
+	case "", ".html":
+		return strings.TrimSuffix(p, ".html"), true
+	case ".txt":
+		if r.Header.Get("RSC") != "1" || r.Header.Get("Next-Router-Prefetch") != "" {
+			return "", false
+		}
+		p = strings.TrimSuffix(p, ".txt")
+		if p == "/index" {
+			p = "/"
+		}
+		return p, true
+	}
+	return "", false
 }
 
 func isFile(fsys fs.FS, name string) bool {

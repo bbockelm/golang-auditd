@@ -129,10 +129,10 @@ func peerOf(ctx context.Context) string {
 // views records each page of the UI a signed-in user opens (not its scripts and styles).
 func (s *Server) views(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if ui.IsPage(r.URL.Path) {
+		if page, ok := ui.PageView(r); ok {
 			id, _ := auth.IdentityFrom(r.Context())
 			e := audit.NewAppEvent(TypeView, id.Username)
-			e.Outcome, e.Peer, e.Subject = outcomeSuccess, peerOf(r.Context()), r.URL.Path
+			e.Outcome, e.Peer, e.Subject = outcomeSuccess, peerOf(r.Context()), page
 			s.journal.RecordApp(r.Context(), e)
 		}
 		next.ServeHTTP(w, r)
