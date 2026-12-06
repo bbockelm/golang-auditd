@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -56,33 +57,60 @@ func Endpoint(sinful string) string {
 	return key
 }
 
-// Resolver looks up a host name's addresses.
+// Resolver looks up a host name's addresses, or an address's names.
 type Resolver func(ctx context.Context, host string) ([]string, error)
 
-// Validate reports whether the host of address's primary address is host, by name, or an address
-// resolve returns for host. host may be a daemon name ("slot1@ep.example.org"); its host part is
-// compared. A nil resolve means net.DefaultResolver. It returns a description of the mismatch when
-// the check fails.
-func Validate(ctx context.Context, address, host string, resolve Resolver) (string, bool) {
-	if resolve == nil {
-		resolve = net.DefaultResolver.LookupHost
+// Lookups are the DNS lookups Validate makes.
+type Lookups struct {
+	// Forward resolves a name to addresses; nil means net.DefaultResolver.LookupHost.
+	Forward Resolver
+	// Reverse resolves an address to names; nil means net.DefaultResolver.LookupAddr.
+	Reverse Resolver
+	// SkipReverse accepts an address on the forward lookup alone.
+	SkipReverse bool
+}
+
+// Validate reports whether address belongs to host: the host of address's primary address is
+// host by name, or an IP address that host resolves to and (unless SkipReverse) that resolves
+// back to host. host may be a daemon name ("slot1@ep.example.org"); its host part is compared,
+// case-insensitively. It returns a description of the mismatch when the check fails.
+func Validate(ctx context.Context, address, host string, l Lookups) (string, bool) {
+	if l.Forward == nil {
+		l.Forward = net.DefaultResolver.LookupHost
 	}
-	claimed := strings.ToLower(HostPart(host))
+	if l.Reverse == nil {
+		l.Reverse = net.DefaultResolver.LookupAddr
+	}
+	claimed := strings.ToLower(strings.TrimSuffix(HostPart(host), "."))
 	primary := PrimaryHost(address)
-	if primary == "" {
+	switch {
+	case primary == "":
 		return fmt.Sprintf("address %q has no host", address), false
-	}
-	if claimed != "" && primary == claimed {
+	case claimed == "":
+		return "no host to check the address against", false
+	case primary == claimed:
 		return "", true
 	}
-	if ip := net.ParseIP(primary); ip != nil && claimed != "" {
-		if addrs, err := resolve(ctx, claimed); err == nil {
-			for _, a := range addrs {
-				if other := net.ParseIP(a); other != nil && other.Equal(ip) {
-					return "", true
-				}
-			}
-		}
+	ip := net.ParseIP(primary)
+	if ip == nil {
+		return fmt.Sprintf("the address's primary host %q is not %q", primary, claimed), false
 	}
-	return fmt.Sprintf("the address's primary host %q is not %q or an address it resolves to", primary, claimed), false
+	addrs, err := l.Forward(ctx, claimed)
+	if err != nil {
+		return fmt.Sprintf("looking up %q: %v", claimed, err), false
+	}
+	if !slices.ContainsFunc(addrs, func(a string) bool { other := net.ParseIP(a); return other != nil && other.Equal(ip) }) {
+		return fmt.Sprintf("%q does not resolve to the address's primary host %s", claimed, primary), false
+	}
+	if l.SkipReverse {
+		return "", true
+	}
+	names, err := l.Reverse(ctx, primary)
+	if err != nil {
+		return fmt.Sprintf("reverse lookup of %s: %v", primary, err), false
+	}
+	if !slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(strings.TrimSuffix(n, "."), claimed) }) {
+		return fmt.Sprintf("%s does not resolve back to %q (it names %v)", primary, claimed, names), false
+	}
+	return "", true
 }

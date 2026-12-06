@@ -3,13 +3,14 @@ module github.com/bbockelm/golang-auditd
 go 1.26.0
 
 require (
-	github.com/PelicanPlatform/classad v0.50.0
-	github.com/PelicanPlatform/classad/collections v0.50.0
-	github.com/PelicanPlatform/classad/db v0.50.0
-	github.com/PelicanPlatform/classad/dbrpc v0.50.0
-	github.com/htcondor/cedar v0.7.20
-	github.com/htcondor/golang-htcondor v0.29.2-0.20261206013224-a1ed8cc7d3c3
+	github.com/PelicanPlatform/classad v0.51.1-0.20261206170109-fb06d9272c90
+	github.com/PelicanPlatform/classad/collections v0.51.1-0.20261206170109-fb06d9272c90
+	github.com/PelicanPlatform/classad/db v0.51.1-0.20261206170109-fb06d9272c90
+	github.com/PelicanPlatform/classad/dbrpc v0.51.1-0.20261206170109-fb06d9272c90
+	github.com/htcondor/cedar v0.7.21
+	github.com/htcondor/golang-htcondor v0.30.0
 	github.com/prometheus/client_golang v1.25.0
+	github.com/prometheus/client_model v0.6.3
 )
 
 require (
@@ -38,7 +39,6 @@ require (
 	github.com/ncruces/go-strftime v1.0.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/pressly/goose/v3 v3.27.3 // indirect
-	github.com/prometheus/client_model v0.6.3 // indirect
 	github.com/prometheus/common v0.72.0 // indirect
 	github.com/prometheus/procfs v0.22.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect

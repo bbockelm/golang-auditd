@@ -1,6 +1,6 @@
 # golang-auditd
 
-`htcondor-auditd` collects the audit journals of Go HTCondor daemons into an HTCondorDB. `htcondor-audit-query` answers common audit questions from what it collected.
+`htcondor-auditd` collects the audit journals of Go HTCondor daemons into an HTCondorDB, keeps summaries of them that outlast the raw records, and keeps an inventory of the pool's daemons. `htcondor-audit-query` answers common audit questions from what it collected, through the `query` package, which an HTTP API, a web UI or an MCP server can use as well.
 
 ## How it fits
 
@@ -44,15 +44,26 @@ The identity is whatever auditd authenticates as. With `AUDITD_TOKEN_FILE`, it i
 
 ### At the HTCondorDB: writes, and table owners
 
-auditd creates its tables on first start and writes them, so its identity needs WRITE (or DAEMON) at the HTCondorDB. Make it the only writer of both tables:
+auditd creates its tables on first start and writes them, so its identity needs WRITE (or DAEMON) at the HTCondorDB. Make it the only writer of every table it keeps:
 
 ```conf
 ALLOW_WRITE = $(ALLOW_WRITE) auditd@example.org
-HTCONDORDB_TABLE_AUDIT_OWNER = auditd@example.org
-HTCONDORDB_TABLE_AUDIT_SOURCES_OWNER = auditd@example.org
+# A macro for the owner settings below.
+AUDITD_IDENTITY = auditd@example.org
+HTCONDORDB_TABLE_AUDIT_OWNER = $(AUDITD_IDENTITY)
+HTCONDORDB_TABLE_AUDIT_SOURCES_OWNER = $(AUDITD_IDENTITY)
+HTCONDORDB_TABLE_AUDIT_HOURLY_OWNER = $(AUDITD_IDENTITY)
+HTCONDORDB_TABLE_AUDIT_PEER_DAILY_OWNER = $(AUDITD_IDENTITY)
+HTCONDORDB_TABLE_AUDIT_IDENTITY_DAILY_OWNER = $(AUDITD_IDENTITY)
+HTCONDORDB_TABLE_AUDIT_CREDENTIAL_DAILY_OWNER = $(AUDITD_IDENTITY)
+HTCONDORDB_TABLE_AUDIT_SESSION_INDEX_OWNER = $(AUDITD_IDENTITY)
+HTCONDORDB_TABLE_AUDIT_ACTOR_DAILY_OWNER = $(AUDITD_IDENTITY)
+HTCONDORDB_TABLE_AUDIT_ROLLUP_STATE_OWNER = $(AUDITD_IDENTITY)
+HTCONDORDB_TABLE_INVENTORY_OWNER = $(AUDITD_IDENTITY)
+HTCONDORDB_TABLE_INVENTORY_CHANGES_OWNER = $(AUDITD_IDENTITY)
 ```
 
-With the owners set, no other client, DAEMON included, can write, delete from or truncate the trail. Readers need READ. Restrict `ALLOW_READ` on this HTCondorDB to the people who may see audit data.
+With the owners set, no other client, DAEMON included, can write, delete from or truncate them. Readers need READ. Restrict `ALLOW_READ` on this HTCondorDB to the people who may see audit data.
 
 auditd needs nothing on the client side beyond authenticating as itself.
 
@@ -92,12 +103,19 @@ Standalone, it reads `CONDOR_CONFIG` and listens for commands on `-listen` (defa
 | `AUDITD_SOURCE_<NAME>_SUBSYS` | | `Subsys` written on its records. |
 | `AUDITD_SOURCE_<NAME>_DAEMON_NAME` | `<NAME>` | `DaemonName` written on its records. |
 | `AUDITD_TOKEN_FILE` | | A token file; when set, the only token offered to sources over `AUDIT_READ`. Other methods follow `SEC_CLIENT_*` as usual. |
+| `AUDITD_SOURCES_REVERSE_DNS` | `true` | A discovered ad whose address is an IP address is followed only if its `Machine` resolves to that address and the address resolves back to its `Machine`. `false` checks the forward lookup alone. Daemons behind NAT or CCB often advertise private addresses with no reverse DNS: list those statically, or set this to `false`. |
 | `AUDITD_DISCOVER_INTERVAL` | `60` | Seconds between collector queries. |
 | `AUDITD_STATE_INTERVAL` | `5` | Seconds between writes of `audit_sources` (cursors and status). |
 | `AUDITD_STATUS_INTERVAL` | `300` | Seconds between status lines in the log. |
 | `AUDITD_METRICS_ADDRESS` | | `host:port` to serve Prometheus metrics on, at `/metrics`. Unauthenticated: bind it to a trusted interface. Read at startup only. |
 | `AUDITD_MAX_AGE` | none | Retention of the `audit` archive, measured against `IngestTime`. Applied when auditd creates the archive. |
 | `AUDITD_MAX_BYTES` | none | Size cap of the `audit` archive, evicting by `IngestTime`. Applied when auditd creates the archive. |
+| `AUDITD_ROLLUP_INTERVAL` | `5m` | Time between summary runs. |
+| `AUDITD_SUMMARY_MAX_AGE` | `730d`, or twice `AUDITD_MAX_AGE` if longer | Retention of every summary table, by period. `0` keeps them all. |
+| `AUDITD_<TABLE>_MAX_AGE` | `AUDITD_SUMMARY_MAX_AGE` | Retention of one summary table, for example `AUDITD_AUDIT_HOURLY_MAX_AGE = 90d`. |
+| `AUDITD_INVENTORY_INTERVAL` | `15m` | Time between collector snapshots. |
+| `AUDITD_INVENTORY_CONSTRAINT` | | ANDed with the inventory's own constraint (below). `false` turns the inventory off. Needs `COLLECTOR_HOST`. |
+| `AUDITD_INVENTORY_MAX_AGE` | `AUDITD_SUMMARY_MAX_AGE` | Retention of `inventory_changes`, by `Time`. Applied when auditd creates the archive. |
 
 Intervals and ages take seconds or a unit: `90`, `5m`, `2h`, `400d`, `1w`. Sizes take bytes or a unit: `10G`, `512M`. A value that does not parse is logged and the default is used. After the archive exists, change its retention on the HTCondorDB (`.retention audit ...`).
 
@@ -107,9 +125,15 @@ auditd is a daemon built on golang-htcondor's `daemon` package, so the usual per
 
 ## Sources
 
-- **Discovered.** Every daemon ad matching the constraint that carries `AuditStreamId`. The ad's `MyAddress` must be its `Machine`, by name or by what the name resolves to, or the ad is skipped (`auditd_rejected_sources_total{reason="host_mismatch"}`). Several ads publishing one stream (a startd's slots) are followed once. A discovered source named `<Subsys>/<Name>` that leaves the collector is stopped and marked `absent`. Its cursor is kept, so it resumes if it returns.
-- **Static.** From `AUDITD_SOURCES`. Their identity is what the configuration says.
-- **Once per daemon.** A daemon that is both listed and discovered is followed once, as the static source. They match by address (host, port and shared-port socket, whatever other parameters each address carries) or by the stream the static source serves. Discovered sources start only once every static source has had its first answer, so its stream is known.
+- **Discovered.** Every daemon ad matching the constraint that carries `AuditStreamId`, followed as `<Subsys>/<Name>`. An ad is followed only when:
+  - its `Name` is on its `Machine` (the part after the last `@`, or the whole name, equals `Machine`, ignoring case), or it is rejected as `name_mismatch`;
+  - its `MyAddress` is on its `Machine`: by name, or (for an IP address) by forward and reverse DNS (see `AUDITD_SOURCES_REVERSE_DNS`), or it is rejected as `host_mismatch`;
+  - no other ad gives the same source name from another address, and no ad with another `Machine` gives the same address. Otherwise all of them are rejected as `ambiguous`.
+
+  The ads of one daemon (a startd's slots share an address and `Machine`) are followed once, under the lowest name. Ads are combined before any DNS lookup, and each lookup and the collector query have a timeout. Discovery runs apart from the loop that writes `audit_sources`. A discovered source that leaves the collector is stopped and marked `absent`. Its cursor is kept, so it resumes if it returns.
+- **Static.** From `AUDITD_SOURCES`, followed from the start without waiting for the collector. Their identity is what the configuration says; they skip the checks above. Two names that differ only in case are refused.
+- **One address, one source.** A discovered ad at a static source's address (host, port and shared-port socket, whatever other parameters each address carries) is that source, and is not followed again.
+- **One stream, one source.** A stream belongs to one source: the first whose `AUDIT_READ` header names it, or, after a restart, the one whose cursor names it. Any other source whose header names that stream stores nothing, and shows as `duplicate` in `audit_sources`, with the owner in `DuplicateOf`; it tries again with backoff, and takes the stream over if its owner stops being followed. Lines carrying a `StreamId` other than the one their read's header named are never stored as records.
 
 ## Tables
 
@@ -121,25 +145,36 @@ auditd is a daemon built on golang-htcondor's `daemon` package, so the usual per
 | `LineHash` | Hex SHA-256 of the record's line, newline included. With `PrevHash`, the chain can be checked again inside the table. |
 | `Source` | The source's `audit_sources` key. |
 | `IngestTime` | When the row was stored, Unix seconds. Retention is measured against it. |
+| `PeerHost`, `SessionPeerHost` | The host of `Peer` and `SessionPeer`, lowercased. |
+| `Identity` | `User`, else `AuthenticatedAs`. |
+| `CredKey` | The credential: `jti:<Jti>`, else `cert:<CertSHA256>` (lowercase hex, no colons), else `key:<Issuer>#<KeyId>`. |
+| `CredIssuer`, `CredSubject`, `CredKeyId`, `CredJti`, `CredCertSHA256`, `CredCertSubject`, `CredCertIssuer` | Copies of the nested `Credential` ad's attributes. |
 
-A record is identified by (`StreamId`, `Seq`). auditd adds rows of its own, identified by (`StreamId`, `Seq`, `Type`):
+The derived attributes are flat strings, so the HTCondorDB indexes, groups and searches them. Rows stored by an earlier auditd lack them; the summaries count those rows under no peer, identity or credential.
+
+A record is identified by (`Source`, `StreamId`, `Seq`). auditd adds rows of its own, each identified by (`Source`, `StreamId`, `CheckKey`): two different events never share a key, and the same event processed again has the same one.
 
 | `Type` | Written when | Attributes |
 |---|---|---|
 | `audit.chain_break` | A record fails a check | `Breaks` (the kinds below), `Detail`, `RecordSeq`, `RecordType`, `LineHash` |
 | `audit.gap` | Records cannot be read | `FirstSeq`, `LastSeq`, `Reason` = `expired` (the source no longer holds them) or `write_error` (the source lost them, and said so) |
 | `audit.stream_changed` | The source started a new stream | `PrevStreamId`, `RecordSeq` (the last `Seq` applied of the old one) |
+| `audit.unstorable` | The HTCondorDB refused a record three times | In the record's place: its `Seq`, `LineHash`, `RecordType`, and the refusal in `Error`. A check row the HTCondorDB refuses is stored the same way, keeping its `Type` and `CheckKey`, with `Unstorable = true`. |
 
 **`audit_sources`** (mutable, keyed by `Source`). One row per source:
 
 - identity: `Address`, `Host`, `Subsys`, `DaemonName`, `Static`;
-- status: `State` (`connecting`, `catching_up`, `following`, `error`, `absent`), `Connected`, `LagRecords`, `LastError`, `LastErrorTime`, `LastConnected`, `UpdateTime`;
+- status: `State` (`connecting`, `catching_up`, `following`, `error`, `duplicate`, `absent`), `DuplicateOf`, `Connected`, `LagRecords`, `LastError`, `LastErrorTime`, `LastConnected`, `UpdateTime`;
 - the cursor: `StreamId`, `AppliedSeq`, `LastLineHash` (the next record's expected `PrevHash`), `RotationSeq`, `RotationExpectStart`, `FileFirstSeq`, `FileHashState` (the open file's hash so far), `HeadSeq`, `OldestSeq`, `LastRecordTime`;
 - counts: `Records`, `Gaps`, `GapRecords`, `ChainBreaks`, `StreamChanges`.
 
 ### Delivery
 
-auditd stores each record before it advances the cursor; the HTCondorDB makes each append durable before it answers. The cursor row is written every `AUDITD_STATE_INTERVAL` and at shutdown. After a restart, auditd reads the cursors back and resumes each source. Rows past the last cursor written are already in the archive, and are skipped by (`StreamId`, `Seq`, `Type`), so nothing is stored twice. A lost cursor row replays the source's whole journal, and the archive skips what it holds.
+auditd stores each record before it advances the cursor; the HTCondorDB makes each append durable before it answers. The cursor row is written every `AUDITD_STATE_INTERVAL` and at shutdown. After a restart, auditd reads the cursors back, moves each up to the last record the archive holds of that source's stream, and resumes from there, so nothing is stored or checked twice. A lost cursor row replays the source's whole journal, and the archive skips what it holds.
+
+A request the HTCondorDB refuses, or one that times out, fails only that source's read, which is retried with backoff; the shared connection is dialed again only when it fails, or after three calls in a row time out. A record refused three times is stored as an `audit.unstorable` row, so the source can go on.
+
+A read that delivers neither records nor a keepalive for 90 seconds (three of the source's keepalive intervals) is ended and opened again. Every read that ends without progress, a stream change included, waits a backoff that doubles up to 30 seconds.
 
 auditd assumes it is the archive's only writer. Run one auditd per HTCondorDB.
 
@@ -160,9 +195,13 @@ These are expected, and are not breaks:
 - an `audit.discontinuity` record with `Found = "write_error"` whose `LostFirstSeq`-`LostLastSeq` is exactly the missing range: an `audit.gap` row with `Reason = "write_error"`;
 - the source started a new stream: an `audit.stream_changed` row, and the cursor moves to `Seq` 1 of the new stream.
 
+After an expired gap, the next file's `RotationSeq` starts the rotation checks afresh.
+
+A header whose fields do not fit together, or do not fit the read (a `Gap` that does not start at the requested `Seq` or does not end just before `OldestSeq`, `OldestSeq` past `HeadSeq`+1 or past the requested `Seq` with no gap, `HeadSeq` behind the records already applied), is refused: nothing is stored, and the source is read again after a backoff.
+
 ## Lag, metrics and the log
 
-Lag is counted in records: the newest `Seq` the source has reported (the read's header, its collector ad's `AuditSeqHead`, or the newest record received) minus the applied `Seq`.
+Lag is counted in records: the newest `Seq` the source has reported minus the applied `Seq`. While a read is open, that is the latest header's `HeadSeq` or the newest record received; each header replaces the last. Between reads, the collector ad's `AuditSeqHead` counts too.
 
 | Metric | |
 |---|---|
@@ -172,9 +211,10 @@ Lag is counted in records: the newest `Seq` the source has reported (the read's 
 | `auditd_gaps_total{source}`, `auditd_gap_records_total{source}` | Gaps, and the records in them. |
 | `auditd_stream_changes_total{source}` | New streams. |
 | `auditd_connected{source}` | 1 while a read is open. |
-| `auditd_sources{state}` | Sources by state. |
-| `auditd_rejected_sources_total{reason}` | Collector ads not followed (`host_mismatch`, `no_address`), per discovery pass. |
-| `auditd_duplicate_sources` | Sources in the last discovery pass that reach a daemon already followed. |
+| `auditd_sources{state}` | Sources by state, `duplicate` included. |
+| `auditd_rejected_sources_total{reason}` | Collector ads not followed (`host_mismatch`, `name_mismatch`, `ambiguous`, `no_address`), per discovery pass. |
+| `auditd_duplicate_sources` | Discovered sources in the last discovery pass at a static source's address. |
+| `auditd_unstorable_total{source}` | Rows the HTCondorDB refused, stored as stand-ins. |
 
 Every `AUDITD_STATUS_INTERVAL`, and at shutdown, the log gets a line such as:
 
@@ -182,20 +222,118 @@ Every `AUDITD_STATUS_INTERVAL`, and at shutdown, the log gets a line such as:
 status: 12 sources, 11 following, 1 error; 48211 records, 0 chain breaks, 0 gaps; lag 3 records (most: SCHEDD/ap9.example.org, 3)
 ```
 
+## Summaries
+
+auditd keeps per-period summaries of the `audit` archive. They hold counts and first and last seen, and are kept longer than the raw records (`AUDITD_SUMMARY_MAX_AGE`). Raw records keep the exact timeline, error text and details.
+
+| Table | One row per | Holds |
+|---|---|---|
+| `audit_hourly` | hour, `Type`, `Outcome`, `Reason`, `Subsys`, `Host` | `Records`, and `Events` (records weighted by `SampleWeight`) |
+| `audit_peer_daily` | day, `PeerHost` | `Records`, `Failures`, `Denials`, `First`, `Last`; `Counts` by `Type`, `Outcome` and `Reason`; `Identities` seen from the peer |
+| `audit_identity_daily` | day, `Identity` | the same totals; `Counts` by `Type` and `Outcome`; `Peers` and `Daemons` (sources) |
+| `audit_credential_daily` | day, `CredKey` | the totals; `Issuer`, `Subject`, `KeyId`, `Jti`, `CertSHA256`, `CertSubject`; `Hosts`, `Daemons`, `Users` |
+| `audit_session_index` | day, `SessionRef` | the totals; `Identity`; `CreatingPeer`; `Peers`; `Daemons`; `Resumptions`, `ResumeFailures`; `Ended`, `EndedReason`; `ResumedElsewhere` and `ElsewherePeers` |
+| `audit_actor_daily` | day, `Actor`, `OnBehalfOf`, `Type` of `app.*` events | the totals (`Failures` and `Denials` by `Outcome`); `Targets` |
+| `audit_rollup_state` | summary table, and the watermark | progress: `Pending` periods, `CoveredThrough`, `LastRun`, `LastError`, `Skipped`; `IngestedThrough` |
+
+- Periods are UTC hours and days; `Period` is the start, Unix seconds. `First` and `Last` are event times, Unix nanoseconds. Name lists (`Peers`, `Users`, ...) hold at most 64 names, sorted, with `Truncated` set when there were more.
+- A session active on several days has a row per day; a query joins them. `CreatingPeer` is the peer of an inbound `session.created`, else the `SessionPeer` of an inbound `session.resumed`. `ResumedElsewhere` is set when an inbound `session.resumed` came from a host other than `SessionPeer` (or the creating peer).
+- **Catch-up and idempotence.** A period is recomputed whole from the archive and its rows replaced. Each run finds the periods holding rows stored since the last run (by `IngestTime`, less 10 minutes for appends in flight) and adds them to the pending set in `audit_rollup_state`; pending periods are recomputed newest first, at most 96 per table per run. The open period is recomputed whenever records arrive; a closed one only when records for it arrive late, as when a source is caught up after downtime. A restarted auditd carries on from `audit_rollup_state`.
+- A pending period that starts before `AUDITD_MAX_AGE` and already has rows is not recomputed (it is logged and counted in `Skipped`): the archive may no longer hold all of it.
+- `CoveredThrough` is the start of the last run that left nothing pending. Records stored since are not in the summaries yet.
+
+### Summaries or raw records
+
+Each windowed query in `htcondor-audit-query` and the `query` package reads summaries when the window has no start, starts before `AUDITD_MAX_AGE`, or is longer than 48 hours; raw records otherwise. `-mode raw` or `-mode summary` forces either. Each result says which it read, the window it answered (whole days for a summary), and the summary's `CoveredThrough`.
+
+| Question | Summaries | Raw records only |
+|---|---|---|
+| Who failed to authenticate, from where, how often | `failed-auth`, `peers`, `identities` | the error text of each failure (`search -field error`) |
+| Where a credential was used, by whom | `credential`: uses, hosts, daemons, users, first and last | per daemon, type and outcome |
+| A session's history | `session`: first and last, peers, daemons, resumptions, how it ended | the timeline, record by record |
+| Sessions resumed from another host | `resumed-elsewhere` | |
+| Who acted on behalf of whom | `actors`: outcomes, targets | `Details` |
+| Anything by text | | `search` |
+
+### Computed by auditd, not by HTCondorDB schedules
+
+HTCondorDB's scheduled roll-ups (`CREATE SCHEDULE ... AS INSERT ... SELECT`) do not fit:
+
+- a schedule runs over a WRITE session with no identity, so it cannot write a table `HTCONDORDB_TABLE_<NAME>_OWNER` gives to auditd, and `CREATE SCHEDULE` refuses an owned target;
+- `CREATE SCHEDULE` needs ADMINISTRATOR, and auditd needs only WRITE;
+- an `INSERT ... SELECT` rewrites one row per group; the bounded name lists, the session index and `ResumedElsewhere` are built from several aggregates;
+- a schedule recomputes a fixed trailing window, so records that arrive later than the window are never counted, and it never removes rows.
+
+auditd computes the summaries itself with dbrpc server-side aggregates, and writes them as their owner.
+
+## Full-text search
+
+The `audit` archive is created with full-text indexes:
+
+| Index | Attributes |
+|---|---|
+| error | `Error` |
+| identity | `User`, `AuthenticatedAs`, `Actor`, `OnBehalfOf`, `Target`, `Subject`, `Peer` |
+| credential | `CredIssuer`, `CredSubject`, `CredKeyId`, `CredJti`, `CredCertSHA256`, `CredCertSubject`, `CredCertIssuer` |
+| `*` | every string attribute, for `textMatchAll` |
+
+`htcondor-audit-query search` uses `textMatch` over one set (`-field identity|credential|error`) or `textMatchAll` (`-field all`, the default). A query is words that must all match: `word`, `prefix*`, `"a phrase"`, `-excluded`. Words are runs of letters and digits, compared lowercased, so `alice@pool` is `alice` and `pool`.
+
+Requirements:
+
+- The HTCondorDB must be built with a classad version that has `textMatch` and archive text indexes (github.com/PelicanPlatform/classad after v0.51.0). dbrpc advertises no feature for it; the query tool asks the server with a constraint that only a server with `textMatch` evaluates to true. Against an older server, `search` prints that it is unavailable and why.
+- An archive created before the indexes existed lacks them, and searches scan. auditd checks at startup: it adds missing indexes when it holds ADMINISTRATOR or DAEMON, and otherwise logs them. An operator with ADMINISTRATOR adds them with `htcondor-audit-query text-indexes -add` (the dbrpc admin action `index.add.text`).
+
+## Inventory
+
+With `COLLECTOR_HOST` set, auditd snapshots the pool's daemon ads every `AUDITD_INVENTORY_INTERVAL`: masters, schedds, collectors, negotiators, startds (the `StartDaemon` ad, else the first static or partitionable slot), generic ads, and any ad that publishes `AuditStreamId`.
+
+**`inventory`** (mutable, keyed by `Key` = `<Subsys>/<daemon name>`). One row per daemon: `Name`, `MyType`, `Subsys`, `Machine`, `MyAddress`; `CondorVersion` and `CondorPlatform`, with `Version`, `BuildID` and `BuildDate` parsed from the first; `OS` (`OpSysAndVer`, else the platform's) and `Arch`; `OpSysName`, `KernelVersion`; for Go daemons `Go`, `GoStack`, `GolangHTCondorVersion`, `CedarVersion`, `ClassAdVersion`, `DaemonModule`; `DaemonStartTime`; `AuditStream` and `AuditStreamId`; `Present`, `FirstSeen`, `LastSeen`, `UpdateTime` (Unix seconds).
+
+A Go daemon's `Version` is the HTCondor version it is compatible with; its own is `GolangHTCondorVersion`.
+
+**`inventory_changes`** (archive). One row per change: `Time` (Unix seconds), `Kind` (`appear`, `disappear`, `version`, `os`), `Key`, `Name`, `Subsys`, `Machine`, and for a change the `Attribute` and its `Before` and `After` values. Version changes compare `CondorVersion`, `GolangHTCondorVersion`, `CedarVersion`, `ClassAdVersion` and `DaemonModule`; OS changes `OS`, `Arch` and `KernelVersion`. The first snapshot into an empty inventory marks its appearances `Baseline`. A collector query that fails changes nothing. Each change carries a `ChangeKey` and is stored once, so a snapshot repeated after a failure adds nothing.
+
+Filters (`htcondor-audit-query versions`) are terms that must all hold:
+
+| Term | Matches |
+|---|---|
+| `condor<24.0.5` | a version condition; operators `= != < <= > >=` |
+| `condor:24.0` | a version prefix, by component: 24.0.x |
+| `go>=v0.30`, `cedar:0.7`, `classad<0.51` | Go component versions (`go` is `golang-htcondor`) |
+| `os:el8`, `os=ubuntu22` | the OS, lowercased; `el<N>` is any Enterprise Linux N |
+| `arch=aarch64`, `subsys=schedd`, `type=scheduler` | |
+| `ap1` | anything else: a substring of the name, machine, address, type, OS or a version |
+
+A daemon that does not publish a version a term names (a C++ daemon has no `go` version) is listed apart as unknown.
+
+`coverage` lists present daemons whose trail auditd does not have: `no_stream` (no `AuditStreamId`: a C++ daemon, which serves no `AUDIT_READ`), `no_source` (a stream, and no source at its address), and `not_live` (a source that is not following, with its state and last error).
+
 ## htcondor-audit-query
 
 ```
-htcondor-audit-query [-db ADDR] [-token FILE] [-timeout DUR] COMMAND [ARGS]
+htcondor-audit-query [-db ADDR] [-token FILE] [-timeout DUR] [-json] COMMAND [ARGS]
 ```
 
 | Command | |
 |---|---|
-| `failed-auth [-since DUR] [-by peer\|user]` | Counts of failed handshakes (`handshake.failed`), failed authentication attempts (`auth.attempt` with `Outcome = "failure"`) and refused commands (`authz.denied`), by peer host or by user. `-since` defaults to `24h`; `0` counts everything. |
-| `session <SessionRef>` | Every record of one session, across daemons, oldest first. |
-| `credential <jti-or-cert-sha256>` | Where a token (by its `jti`) or certificate (by its SHA-256 fingerprint, colons allowed) was used: by daemon, type and outcome, with counts and first and last use. |
-| `sources` | The `audit_sources` table: state, applied and head `Seq`, lag, breaks, gaps, last record and last error. |
+| `failed-auth [-since 24h] [-by peer\|user]` | Failed handshakes (`handshake.failed`), failed authentication attempts (`auth.attempt`, `Outcome = "failure"`) and refused commands (`authz.denied`), by peer host or by identity. |
+| `session <SessionRef>` | One session's records across daemons, oldest first, and its summary. |
+| `credential <jti\|cert-sha256\|CredKey> [-since 0]` | Where a token or certificate was used: uses, hosts, daemons, users, first and last; from raw records, by daemon, type and outcome too. |
+| `sources` | The `audit_sources` table. |
+| `search <query> [-since 0] [-type T,...] [-field all\|identity\|credential\|error]` | Full-text search, newest first. |
+| `peers [-since 24h] [-peer HOST]` | Per peer host: records, failures, denials, first and last, identities. |
+| `identities [-since 24h] [-identity ID]` | Per identity: records, failures, denials, peers, daemons. |
+| `actors [-since 24h] [-actor A] [-on-behalf-of B]` | `app.*` events by actor, the identity acted for, and type. |
+| `resumed-elsewhere [-since 24h]` | Sessions resumed from a host other than the one that created them. |
+| `versions [FILTER...] [-absent]` | Inventory daemons matching a filter, and counts by version. |
+| `coverage` | Present daemons whose audit trail is not collected. |
+| `changes [-since 0] [-kind K] [-daemon NAME]` | Inventory changes, newest first. |
+| `text-indexes [-add]` | The `audit` archive's text indexes; `-add` adds the missing ones. |
 
-`-db` defaults to `AUDITD_HTCONDORDB`, then the local HTCondorDB. Each command is one dbrpc query or server-side aggregate.
+Every command takes `-json`. Windowed commands take `-since` and `-until` (durations back from now; `-since 0` is everything) and `-mode auto|raw|summary`; long results take `-limit` and `-cursor` (the cursor a page prints). Flags may follow the arguments. `-db` defaults to `AUDITD_HTCONDORDB`, then the local HTCondorDB.
+
+The `query` package's `Querier` is the API behind these commands: one method per command, each taking a request struct and returning a JSON-ready result with a `Basis` (what was read, the window, why) and, for long results, a page cursor. User input reaches constraints only as quoted string literals.
 
 ## Development
 
@@ -205,12 +343,15 @@ make lint          # go vet and golangci-lint
 make test-integration
 ```
 
-`integration/` runs auditd against a real HTCondorDB process. It uses `AUDITD_TEST_HTCONDORDB` (a built `htcondordb` binary), else `AUDITD_TEST_HTCONDORDB_SRC` (an htcondordb checkout, which it builds), else `htcondordb` on the path; with none it skips and says so:
+`integration/` runs auditd, the summaries, the inventory and the queries against a real HTCondorDB process. It uses `AUDITD_TEST_HTCONDORDB` (a built `htcondordb` binary), else `AUDITD_TEST_HTCONDORDB_SRC` (an htcondordb checkout, which it builds), else `htcondordb` on the path; with none it skips and says so. Search is checked against an htcondordb with `textMatch`; against one without, the test checks that `search` reports it unavailable and logs which it saw. To build an htcondordb with full-text search before its own release carries it, build a copy against the classad version this module pins:
 
 ```sh
-git clone https://github.com/htcondor/htcondordb ../htcondordb
-(cd ../htcondordb && go build -o /path/to/htcondordb ./cmd/htcondordb)
-AUDITD_TEST_HTCONDORDB=/path/to/htcondordb make test-integration
+git clone https://github.com/htcondor/htcondordb /tmp/htcondordb-fts
+cd /tmp/htcondordb-fts
+CLASSAD=$(cd /path/to/golang-auditd && go list -m -f '{{.Version}}' github.com/PelicanPlatform/classad)
+go get $(grep -o 'github.com/PelicanPlatform/classad[^ ]*' go.mod | sort -u | sed "s/\$/@$CLASSAD/")
+go build -o /tmp/htcondordb-bin ./cmd/htcondordb
+cd /path/to/golang-auditd && AUDITD_TEST_HTCONDORDB=/tmp/htcondordb-bin make test-integration
 ```
 
 The unit tests use a real dbrpc server over an in-process catalog (`internal/dbtest`) and a real journal served over `AUDIT_READ` (`internal/journaltest`).
@@ -224,7 +365,9 @@ The unit tests use a real dbrpc server over an in-process catalog (`internal/dbt
 | `collect` | Discovery, one runner per source, `audit_sources` rows, metrics, status. |
 | `ingest` | The checks, and the rows a line becomes. |
 | `store` | The HTCondorDB connection, tables, de-duplicating archive writer, cursor codec. |
-| `query` | The audit queries. |
+| `query` | The queries: `Querier`, one typed API for the CLI and other front ends. |
+| `summary` | The summary tables: computing, catching up, retention, merging periods. |
+| `inventory` | Collector snapshots, change detection, the version filter. |
 | `dbconn` | Locating and dialing an HTCondorDB over CEDAR. |
 
 ## Not yet
@@ -232,4 +375,6 @@ The unit tests use a real dbrpc server over an in-process catalog (`internal/dbt
 - RPM packaging and release automation.
 - auditd does not advertise itself to the collector, so its own journal is collected only when it is listed as a static source.
 - Retention after the archive exists is changed on the HTCondorDB, not by auditd.
+- Summary queries merge rows client-side: a year of `audit_identity_daily` for a large pool is read whole.
+- An HTTP API, web UI and MCP server over `query`.
 - One auditd per HTCondorDB: two would each assume they are the archive's only writer.

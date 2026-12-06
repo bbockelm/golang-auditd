@@ -130,9 +130,11 @@ ALLOW_READ = %[2]s@*
 LOG = %[3]s
 HTCONDORDB_DIR = %[3]s/db
 HTCONDORDB_ADDRESS_FILE = %[4]s
-HTCONDORDB_TABLE_AUDIT_OWNER = %[5]s
-HTCONDORDB_TABLE_AUDIT_SOURCES_OWNER = %[5]s
-`, trustDomain, me.Username, dir, h.addrFile, identity)
+`, trustDomain, me.Username, dir, h.addrFile)
+	// auditd owns every table it writes.
+	for _, table := range store.Tables() {
+		conf += fmt.Sprintf("HTCONDORDB_TABLE_%s_OWNER = %s\n", strings.ToUpper(table), identity)
+	}
 	if err := os.WriteFile(h.conf, []byte(conf), 0o600); err != nil {
 		t.Fatal(err)
 	}

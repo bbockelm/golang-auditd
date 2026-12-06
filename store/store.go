@@ -20,15 +20,37 @@ import (
 const (
 	TableAudit   = "audit"         // archive: one row per record, plus check rows
 	TableSources = "audit_sources" // mutable: one row per source, keyed by its name
+
+	// Summaries (package summary), mutable, one row per period and group.
+	TableHourly      = "audit_hourly"
+	TablePeerDaily   = "audit_peer_daily"
+	TableIdentDaily  = "audit_identity_daily"
+	TableCredDaily   = "audit_credential_daily" //nolint:gosec // G101: a table name
+	TableSessionIdx  = "audit_session_index"
+	TableActorDaily  = "audit_actor_daily"
+	TableRollupState = "audit_rollup_state"
+
+	// The collector inventory (package inventory).
+	TableInventory        = "inventory"         // mutable: one row per daemon
+	TableInventoryChanges = "inventory_changes" // archive: appear, disappear, version and OS changes
 )
 
-// Tables are the tables auditd writes. The HTCondorDB should make auditd their only writer
-// (HTCONDORDB_TABLE_AUDIT_OWNER, HTCONDORDB_TABLE_AUDIT_SOURCES_OWNER).
-func Tables() []string { return []string{TableAudit, TableSources} }
+// Tables are the tables auditd writes. The HTCondorDB should make auditd their only writer, with
+// HTCONDORDB_TABLE_<NAME>_OWNER for each.
+func Tables() []string {
+	return []string{TableAudit, TableSources, TableHourly, TablePeerDaily, TableIdentDaily, TableCredDaily,
+		TableSessionIdx, TableActorDaily, TableRollupState, TableInventory, TableInventoryChanges}
+}
+
+// SummaryTables are the summary tables, in the order they are computed.
+func SummaryTables() []string {
+	return []string{TableHourly, TablePeerDaily, TableIdentDaily, TableCredDaily, TableSessionIdx, TableActorDaily}
+}
 
 var (
 	auditCategorical = []string{audit.AttrStreamID, ingest.AttrSource, audit.AttrHost, audit.AttrSubsys, audit.AttrDaemonName,
-		audit.AttrType, audit.AttrOutcome, audit.AttrAuthenticatedAs, audit.AttrUser, audit.AttrSessionRef, audit.AttrPeer}
+		audit.AttrType, audit.AttrOutcome, audit.AttrAuthenticatedAs, audit.AttrUser, audit.AttrSessionRef, audit.AttrPeer,
+		ingest.AttrPeerHost, ingest.AttrIdentity, ingest.AttrCredKey, audit.AttrActor}
 	auditValue = []string{audit.AttrSeq}
 	// IngestTime is what retention measures (Unix seconds); Time (nanoseconds) narrows reads by
 	// when the event happened.
@@ -44,7 +66,8 @@ type ArchiveOptions struct {
 }
 
 func (o ArchiveOptions) config() db.ArchiveConfig {
-	cfg := db.ArchiveConfig{CategoricalAttrs: auditCategorical, ValueAttrs: auditValue, ZoneAttrs: auditZones}
+	cfg := db.ArchiveConfig{CategoricalAttrs: auditCategorical, ValueAttrs: auditValue, ZoneAttrs: auditZones,
+		TextIndexes: TextIndexes()}
 	r := collections.Retention{}
 	if o.MaxBytes > 0 {
 		r.MaxBytes, r.EvictByAttr = o.MaxBytes, ingest.AttrIngestTime
@@ -92,6 +115,48 @@ func (s *Store) EnsureTables(ctx context.Context) error {
 	})
 }
 
+// Do runs fn with the HTCondorDB client, as Conn.Do does.
+func (s *Store) Do(ctx context.Context, fn func(context.Context, *dbrpc.Client) error) error {
+	return s.conn.Do(ctx, fn)
+}
+
+// EnsureTable creates a mutable table if it does not exist.
+func (s *Store) EnsureTable(ctx context.Context, names ...string) error {
+	return s.conn.Do(ctx, func(ctx context.Context, c *dbrpc.Client) error {
+		tables, err := c.Tables(ctx)
+		if err != nil {
+			return fmt.Errorf("listing tables: %w", err)
+		}
+		for _, name := range names {
+			if slices.Contains(tables, name) {
+				continue
+			}
+			if err := c.CreateTable(ctx, name); err != nil {
+				return fmt.Errorf("creating table %s: %w", name, err)
+			}
+		}
+		return nil
+	})
+}
+
+// EnsureArchive creates an archive with cfg if it does not exist. An existing archive keeps its
+// configuration.
+func (s *Store) EnsureArchive(ctx context.Context, name string, cfg db.ArchiveConfig) error {
+	return s.conn.Do(ctx, func(ctx context.Context, c *dbrpc.Client) error {
+		archives, err := c.ArchiveTables(ctx)
+		if err != nil {
+			return fmt.Errorf("listing archives: %w", err)
+		}
+		if slices.Contains(archives, name) {
+			return nil
+		}
+		if err := c.CreateArchiveTable(ctx, name, cfg); err != nil {
+			return fmt.Errorf("creating archive %s: %w", name, err)
+		}
+		return nil
+	})
+}
+
 // Append stores one row in the audit archive. The HTCondorDB makes it durable before it answers.
 func (s *Store) Append(ctx context.Context, row *classad.ClassAd) error {
 	return s.conn.Do(ctx, func(ctx context.Context, c *dbrpc.Client) error {
@@ -99,47 +164,118 @@ func (s *Store) Append(ctx context.Context, row *classad.ClassAd) error {
 	})
 }
 
-// Tail is what the archive holds of one stream: its highest Seq and the row Types stored at it.
-type Tail struct {
-	Max   int64
-	Types map[string]bool
+// streamOf is the constraint selecting one source's rows of one stream.
+func streamOf(source, streamID string) string {
+	return fmt.Sprintf("%s == %s && %s == %s", ingest.AttrSource, StringLit(source), audit.AttrStreamID, StringLit(streamID))
 }
 
-// Tail reads the archive's tail of a stream.
-func (s *Store) Tail(ctx context.Context, streamID string) (Tail, error) {
-	t := Tail{Types: map[string]bool{}}
-	stream := fmt.Sprintf("%s == %s", audit.AttrStreamID, StringLit(streamID))
+// recordsOf selects one source's record rows of one stream (records and their stand-ins, not
+// check rows).
+func recordsOf(source, streamID string) string {
+	return fmt.Sprintf("%s && %s =!= %s && %s =!= %s && %s =!= %s", streamOf(source, streamID),
+		audit.AttrType, StringLit(ingest.TypeChainBreak), audit.AttrType, StringLit(ingest.TypeGap),
+		audit.AttrType, StringLit(ingest.TypeStreamChanged))
+}
+
+// aggMax returns MAX(attr) over the rows constraint selects; ok is false when there are none.
+func aggMax(ctx context.Context, c *dbrpc.Client, constraint, attr string) (v int64, ok bool, err error) {
+	rows, err := c.ArchiveAggregate(ctx, TableAudit, constraint, nil, []dbrpc.AggSpec{{Func: dbrpc.AggMax, Arg: attr}})
+	if err != nil {
+		return 0, false, err
+	}
+	if len(rows) == 0 || len(rows[0].Values) == 0 {
+		return 0, false, nil
+	}
+	v, perr := strconv.ParseInt(strings.TrimSpace(rows[0].Values[0]), 10, 64)
+	if perr != nil {
+		return 0, false, nil // no rows: MAX is undefined
+	}
+	return v, true, nil
+}
+
+// Tail is what the archive holds of one source's stream: its highest record Seq and that row.
+// Check rows do not count.
+type Tail struct {
+	Max int64
+	Row *classad.ClassAd // nil when Max is 0
+}
+
+// Tail reads the archive's tail of a source's stream.
+func (s *Store) Tail(ctx context.Context, source, streamID string) (Tail, error) {
+	var t Tail
 	err := s.conn.Do(ctx, func(ctx context.Context, c *dbrpc.Client) error {
-		rows, err := c.ArchiveAggregate(ctx, TableAudit, stream, nil, []dbrpc.AggSpec{{Func: dbrpc.AggMax, Arg: audit.AttrSeq}})
-		if err != nil {
+		v, ok, err := aggMax(ctx, c, recordsOf(source, streamID), audit.AttrSeq)
+		if err != nil || !ok {
 			return err
-		}
-		if len(rows) == 0 || len(rows[0].Values) == 0 {
-			return nil
-		}
-		v, err := strconv.ParseInt(strings.TrimSpace(rows[0].Values[0]), 10, 64)
-		if err != nil {
-			return nil // no rows: MAX is undefined
 		}
 		t.Max = v
-		ads, err := c.ArchiveQuery(ctx, TableAudit, fmt.Sprintf("%s && %s == %d", stream, audit.AttrSeq, v), 0)
+		ads, err := c.ArchiveQuery(ctx, TableAudit, fmt.Sprintf("%s && %s == %d", recordsOf(source, streamID), audit.AttrSeq, v), 1)
 		if err != nil {
 			return err
 		}
-		for _, text := range ads {
-			ad, err := ParseAd(text)
-			if err != nil {
+		if len(ads) > 0 {
+			if t.Row, err = ParseAd(ads[0]); err != nil {
 				return fmt.Errorf("parsing an audit row: %w", err)
 			}
-			typ, _ := ad.EvaluateAttrString(audit.AttrType)
-			t.Types[typ] = true
 		}
 		return nil
 	})
 	if err != nil {
-		return Tail{}, fmt.Errorf("reading what the archive holds of stream %s: %w", streamID, err)
+		return Tail{}, fmt.Errorf("reading what the archive holds of %s's stream %s: %w", source, streamID, err)
 	}
 	return t, nil
+}
+
+// HasCheck reports whether the archive holds the check row with this key for a source's stream.
+func (s *Store) HasCheck(ctx context.Context, source, streamID, key string) (bool, error) {
+	var found bool
+	err := s.conn.Do(ctx, func(ctx context.Context, c *dbrpc.Client) error {
+		ads, err := c.ArchiveQuery(ctx, TableAudit, fmt.Sprintf("%s && %s == %s", streamOf(source, streamID),
+			ingest.AttrCheckKey, StringLit(key)), 1)
+		found = len(ads) > 0
+		return err
+	})
+	return found, err
+}
+
+// Reconcile moves a cursor that is behind the archive up to the archive's tail of the source's
+// stream: records past the last cursor written are already stored and are not read again, and the
+// check rows a replay would recompute are never written twice or in place of others. It reports
+// whether the cursor moved. The file in progress at the tail is not hash-checked.
+func (s *Store) Reconcile(ctx context.Context, source string, st ingest.State) (ingest.State, bool, error) {
+	if st.StreamID == "" {
+		return st, false, nil
+	}
+	tail, err := s.Tail(ctx, source, st.StreamID)
+	if err != nil {
+		return st, false, err
+	}
+	if tail.Max <= st.AppliedSeq() || tail.Row == nil {
+		return st, false, nil
+	}
+	var rot int64
+	err = s.conn.Do(ctx, func(ctx context.Context, c *dbrpc.Client) error {
+		rot, _, err = aggMax(ctx, c, fmt.Sprintf("%s && %s == %s", streamOf(source, st.StreamID),
+			audit.AttrType, StringLit(audit.TypeRotated)), audit.AttrRotationSeq)
+		return err
+	})
+	if err != nil {
+		return st, false, fmt.Errorf("reading the rotations of %s's stream %s: %w", source, st.StreamID, err)
+	}
+	st.Records += tail.Max - st.AppliedSeq()
+	st.NextSeq = tail.Max + 1
+	st.PrevHash, _ = tail.Row.EvaluateAttrString(ingest.AttrLineHash)
+	st.RotationSeq, st.ExpectStart = rot, 0
+	typ, _ := tail.Row.EvaluateAttrString(audit.AttrType)
+	if pos, _ := tail.Row.EvaluateAttrString(audit.AttrPosition); typ == audit.TypeRotated && pos == audit.PositionEnd {
+		st.ExpectStart = rot
+	}
+	st.FileFirstSeq, st.FileHash = 0, nil
+	st.HeadSeq = max(st.HeadSeq, tail.Max)
+	if t, ok := tail.Row.EvaluateAttrInt(audit.AttrTime); ok {
+		st.LastRecordTime = t
+	}
+	return st, true, nil
 }
 
 // LoadSources returns every audit_sources row, by source name.

@@ -158,9 +158,17 @@ type CredentialUse struct {
 // Credential returns where a credential was used: records whose Credential names id as its
 // token id (Jti) or certificate fingerprint (CertSHA256), grouped by daemon, type and outcome.
 func Credential(ctx context.Context, db DB, id string) ([]CredentialUse, error) {
+	return credentialIn(ctx, db, id, "")
+}
+
+// credentialIn is Credential over the rows extra (when set) also selects.
+func credentialIn(ctx context.Context, db DB, id, extra string) ([]CredentialUse, error) {
 	lit := store.StringLit(id)
-	constraint := fmt.Sprintf("%[1]s.%[2]s =?= %[4]s || %[1]s.%[3]s =?= %[5]s", audit.AttrCredential, audit.CredJti,
+	constraint := fmt.Sprintf("(%[1]s.%[2]s =?= %[4]s || %[1]s.%[3]s =?= %[5]s)", audit.AttrCredential, audit.CredJti,
 		audit.CredCertSHA256, lit, store.StringLit(strings.ToLower(strings.ReplaceAll(id, ":", ""))))
+	if extra != "" {
+		constraint += " && (" + extra + ")"
+	}
 	groups := []string{audit.AttrHost, audit.AttrSubsys, audit.AttrDaemonName, audit.AttrType, audit.AttrOutcome}
 	rows, err := db.ArchiveAggregate(ctx, store.TableAudit, constraint, groups, []dbrpc.AggSpec{
 		{Func: dbrpc.AggCount, Arg: "*"}, {Func: dbrpc.AggMin, Arg: audit.AttrTime}, {Func: dbrpc.AggMax, Arg: audit.AttrTime},

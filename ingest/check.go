@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"hash"
 	"strings"
@@ -18,7 +19,17 @@ const (
 	TypeChainBreak    = "audit.chain_break"
 	TypeGap           = "audit.gap"
 	TypeStreamChanged = "audit.stream_changed"
+	// TypeUnstorable stands in for a record the HTCondorDB refused to store, so the source's
+	// stream can advance past it. It carries the record's Seq, LineHash and RecordType, and the
+	// refusal in Error.
+	TypeUnstorable = "audit.unstorable"
 )
+
+// IsCheckType reports whether a row Type is one of the check rows auditd writes about a stream
+// (not a record, nor a record's stand-in).
+func IsCheckType(t string) bool {
+	return t == TypeChainBreak || t == TypeGap || t == TypeStreamChanged
+}
 
 // Kinds of chain break, listed in a chain_break row's Breaks.
 const (
@@ -46,6 +57,7 @@ const (
 	AttrDetail     = "Detail"     // a check row's explanation
 	AttrRecordSeq  = "RecordSeq"  // the Seq the offending line carried
 	AttrRecordType = "RecordType" // the Type the offending line carried
+	AttrCheckKey   = "CheckKey"   // identifies a check row among its source's
 )
 
 // State is what the checks carry from one line to the next. It is the source's resume cursor and
@@ -113,13 +125,52 @@ func hashHex(b []byte) string {
 	return hex.EncodeToString(s[:])
 }
 
-// Header applies the server's header. It returns the rows to write and whether the read must be
-// restarted from the new State: the server named a different stream than the cursor's, so the
-// records it is about to send are numbered in a stream the requested Seq does not belong to.
-func (c *Checker) Header(h audit.Header) (rows []*classad.ClassAd, restart bool) {
+// ErrBadHeader is a header whose fields do not fit together, or do not fit the read that asked
+// for them.
+var ErrBadHeader = errors.New("the source's header is inconsistent")
+
+// validateHeader checks a header against the read's FromSeq (from) and the stream applied so far.
+func (c *Checker) validateHeader(h audit.Header, from int64) error {
 	st := &c.State
-	if h.StreamChanged && st.StreamID != "" && h.StreamID != st.StreamID {
-		row := c.checkRow(TypeStreamChanged, h.StreamID, 1)
+	bad := func(format string, args ...any) error {
+		return fmt.Errorf("%w: %s", ErrBadHeader, fmt.Sprintf(format, args...))
+	}
+	switch {
+	case h.StreamID == "":
+		return bad("no StreamId")
+	case h.OldestSeq < 0 || h.HeadSeq < 0:
+		return bad("OldestSeq %d, HeadSeq %d", h.OldestSeq, h.HeadSeq)
+	case h.OldestSeq > h.HeadSeq+1:
+		return bad("OldestSeq %d is past HeadSeq %d", h.OldestSeq, h.HeadSeq)
+	}
+	if st.StreamID != "" && h.StreamID != st.StreamID {
+		return nil // a new stream: read again from its start
+	}
+	switch {
+	case h.HeadSeq < st.AppliedSeq():
+		return bad("HeadSeq %d is behind Seq %d, already applied", h.HeadSeq, st.AppliedSeq())
+	case h.Gap && (h.GapFirstSeq != from || h.GapLastSeq < h.GapFirstSeq || h.GapLastSeq >= h.OldestSeq):
+		return bad("Gap %d-%d for a read from Seq %d with OldestSeq %d", h.GapFirstSeq, h.GapLastSeq, from, h.OldestSeq)
+	case !h.Gap && h.OldestSeq > from:
+		return bad("OldestSeq %d is past the requested Seq %d, with no Gap", h.OldestSeq, from)
+	}
+	return nil
+}
+
+// Header applies the server's header for a read from the cursor. It returns the rows to write and
+// whether the read must be restarted from the new State: the server named a different stream than
+// the cursor's, so the records it is about to send are numbered in a stream the requested Seq does
+// not belong to. A header that fails validation returns an error wrapping ErrBadHeader and
+// changes nothing. The header binds the read to its stream: lines of any other stream are not
+// stored as records.
+func (c *Checker) Header(h audit.Header) (rows []*classad.ClassAd, restart bool, err error) {
+	st := &c.State
+	from := max(st.NextSeq, 1)
+	if err := c.validateHeader(h, from); err != nil {
+		return nil, false, err
+	}
+	if st.StreamID != "" && h.StreamID != st.StreamID {
+		row := c.checkRow(TypeStreamChanged, h.StreamID, 1, fmt.Sprintf("stream/%s/%s", st.StreamID, h.StreamID))
 		row.InsertAttrString(audit.AttrPrevStreamID, st.StreamID)
 		row.InsertAttr(AttrRecordSeq, st.AppliedSeq())
 		row.InsertAttrString(AttrDetail, fmt.Sprintf("the source now serves stream %s; stream %s was applied to Seq %d",
@@ -127,21 +178,24 @@ func (c *Checker) Header(h audit.Header) (rows []*classad.ClassAd, restart bool)
 		c.newStream(h.StreamID)
 		st.StreamChanges++
 		st.HeadSeq, st.OldestSeq = h.HeadSeq, h.OldestSeq
-		return []*classad.ClassAd{row}, true
+		return []*classad.ClassAd{row}, true, nil
 	}
-	if st.StreamID == "" {
-		st.StreamID = h.StreamID
-	}
-	st.HeadSeq = max(st.HeadSeq, h.HeadSeq)
+	st.StreamID = h.StreamID
+	// The header's head replaces the last one: lines raise it as they arrive, and the next
+	// header sets it again, so no single value persists.
+	st.HeadSeq = max(h.HeadSeq, st.AppliedSeq())
 	st.OldestSeq = h.OldestSeq
-	if h.Gap && h.GapLastSeq >= h.GapFirstSeq {
+	if h.Gap {
 		rows = append(rows, c.gapRow(st.StreamID, h.GapFirstSeq, h.GapLastSeq, GapExpired,
 			fmt.Sprintf("the source no longer holds Seq %d-%d (its oldest is %d)", h.GapFirstSeq, h.GapLastSeq, h.OldestSeq)))
 		st.NextSeq = h.GapLastSeq + 1
 		st.PrevHash = ""
+		// The next record is in a file whose predecessors were not seen: nothing about the
+		// rotations before it can be checked.
+		st.RotationSeq, st.ExpectStart = 0, 0
 		st.FileHash, st.FileFirstSeq = nil, 0
 	}
-	return rows, false
+	return rows, false, nil
 }
 
 // newStream resets the state for a stream starting at Seq 1. Counts are kept.
@@ -154,19 +208,23 @@ func (c *Checker) newStream(id string) {
 
 // Line checks one record line and returns the rows it becomes: the record (unless it repeats a
 // Seq already applied) and any check rows. A failed check never stops the stream.
-func (c *Checker) Line(raw []byte) []*classad.ClassAd {
+//
+// The stream is the one the header named (or, with no header, the first line's). A line of
+// another stream is never stored as a record: it becomes a chain_break row of the bound stream.
+// restart reports a line that starts the stream replacing the bound one; nothing is stored for
+// it, and the read should be restarted so the next header names the new stream.
+func (c *Checker) Line(raw []byte) (rows []*classad.ClassAd, restart bool) {
 	st := &c.State
 	lineHash := hashHex(raw)
 	ad, err := audit.ParseLine(raw)
 	if err != nil {
-		row := c.checkRow(TypeChainBreak, st.StreamID, max(st.NextSeq, 1))
-		row.InsertAttrString(AttrLineHash, lineHash)
-		_ = row.Set(AttrBreaks, []string{BreakUnparseable})
-		row.InsertAttrString(AttrDetail, fmt.Sprintf("the line does not parse: %v", err))
+		at := max(st.NextSeq, 1)
+		row := c.breakRow(st.StreamID, at, at, "", lineHash, []string{BreakUnparseable},
+			[]string{fmt.Sprintf("the line does not parse: %v", err)})
 		st.ChainBreaks++
 		st.PrevHash = lineHash
 		c.fileWrite(raw)
-		return []*classad.ClassAd{row}
+		return []*classad.ClassAd{row}, false
 	}
 	seq, _ := ad.EvaluateAttrInt(audit.AttrSeq)
 	sid, _ := ad.EvaluateAttrString(audit.AttrStreamID)
@@ -174,7 +232,6 @@ func (c *Checker) Line(raw []byte) []*classad.ClassAd {
 	typ, _ := ad.EvaluateAttrString(audit.AttrType)
 	startsStream := seq == 1 && prevHash == hashHex([]byte(sid))
 
-	var rows []*classad.ClassAd
 	var breaks, details []string
 	brk := func(kind, format string, args ...any) {
 		breaks = append(breaks, kind)
@@ -184,27 +241,20 @@ func (c *Checker) Line(raw []byte) []*classad.ClassAd {
 
 	switch {
 	case st.StreamID != "" && sid != st.StreamID:
-		if startsStream && typ == audit.TypeDiscontinuity {
-			row := c.checkRow(TypeStreamChanged, sid, 1)
-			row.InsertAttrString(audit.AttrPrevStreamID, st.StreamID)
-			row.InsertAttr(AttrRecordSeq, st.AppliedSeq())
-			row.InsertAttrString(AttrDetail, fmt.Sprintf("stream %s replaces %s after Seq %d", sid, st.StreamID, st.AppliedSeq()))
-			rows = append(rows, row)
-			st.StreamChanges++
-		} else {
-			brk(BreakStream, "StreamId changes from %s to %s at Seq %d without starting a new stream", st.StreamID, sid, seq)
+		prev, _ := ad.EvaluateAttrString(audit.AttrPrevStreamID)
+		if startsStream && typ == audit.TypeDiscontinuity && prev == st.StreamID {
+			return nil, true
 		}
-		c.newStream(sid)
-		st.NextSeq = seq
-		if startsStream {
-			c.openFile(seq)
-		}
+		row := c.breakRow(st.StreamID, want, seq, typ, lineHash, []string{BreakStream},
+			[]string{fmt.Sprintf("a line of stream %s (Seq %d) in a read of stream %s; not stored", sid, seq, st.StreamID)})
+		st.ChainBreaks++
+		return []*classad.ClassAd{row}, false
 	case seq < want:
 		// A Seq already applied: storing it would give two rows one (StreamId, Seq).
 		row := c.breakRow(sid, want, seq, typ, lineHash, []string{BreakSeq},
 			[]string{fmt.Sprintf("Seq %d repeats or goes back; Seq %d was already applied", seq, want-1)})
 		st.ChainBreaks++
-		return []*classad.ClassAd{row}
+		return []*classad.ClassAd{row}, false
 	default:
 		if st.StreamID == "" {
 			st.StreamID = sid
@@ -249,7 +299,7 @@ func (c *Checker) Line(raw []byte) []*classad.ClassAd {
 	if t, ok := ad.EvaluateAttrInt(audit.AttrTime); ok {
 		st.LastRecordTime = t
 	}
-	return rows
+	return rows, false
 }
 
 // rotation checks the journal's own records and updates the rotation state. It reports whether
@@ -293,8 +343,11 @@ func (c *Checker) rotation(ad *classad.ClassAd, seq int64, typ string, brk func(
 		if r, ok := ad.EvaluateAttrInt(audit.AttrRotationSeq); ok {
 			st.RotationSeq = r
 		}
-		// Lines the server does not send (skipped bytes) may precede it in the file.
-		st.FileHash = nil
+		// Lines the server does not send (skipped bytes) may precede it in the file, unless it
+		// is the file's first record, as when it opens a new stream.
+		if st.FileFirstSeq != seq {
+			st.FileHash = nil
+		}
 	}
 	return false
 }
@@ -361,14 +414,18 @@ func (c *Checker) stamp(ad *classad.ClassAd) {
 
 func (c *Checker) recordRow(ad *classad.ClassAd, lineHash string) *classad.ClassAd {
 	c.stamp(ad)
+	Derive(ad)
 	ad.InsertAttrString(AttrLineHash, lineHash)
 	return ad
 }
 
-// checkRow is a row the collector writes about the stream at (stream, seq).
-func (c *Checker) checkRow(typ, stream string, seq int64) *classad.ClassAd {
+// checkRow is a row the collector writes about the stream at (stream, seq). key identifies it
+// among the source's check rows (AttrCheckKey): a replay of the same event gives the same key, and
+// two events never share one.
+func (c *Checker) checkRow(typ, stream string, seq int64, key string) *classad.ClassAd {
 	ad := classad.New()
 	ad.InsertAttrString(audit.AttrType, typ)
+	ad.InsertAttrString(AttrCheckKey, key)
 	if stream != "" {
 		ad.InsertAttrString(audit.AttrStreamID, stream)
 	}
@@ -379,7 +436,7 @@ func (c *Checker) checkRow(typ, stream string, seq int64) *classad.ClassAd {
 }
 
 func (c *Checker) gapRow(stream string, first, last int64, reason, detail string) *classad.ClassAd {
-	ad := c.checkRow(TypeGap, stream, first)
+	ad := c.checkRow(TypeGap, stream, first, fmt.Sprintf("gap/%d-%d/%s", first, last, reason))
 	ad.InsertAttr(audit.AttrFirstSeq, first)
 	ad.InsertAttr(audit.AttrLastSeq, last)
 	ad.InsertAttrString(audit.AttrReason, reason)
@@ -390,7 +447,8 @@ func (c *Checker) gapRow(stream string, first, last int64, reason, detail string
 }
 
 func (c *Checker) breakRow(stream string, at, recordSeq int64, recordType, lineHash string, breaks, details []string) *classad.ClassAd {
-	ad := c.checkRow(TypeChainBreak, stream, at)
+	// The running break count tells apart two breaks of one line.
+	ad := c.checkRow(TypeChainBreak, stream, at, fmt.Sprintf("break/%d/%s/%d", recordSeq, lineHash, c.State.ChainBreaks))
 	ad.InsertAttr(AttrRecordSeq, recordSeq)
 	if recordType != "" {
 		ad.InsertAttrString(AttrRecordType, recordType)
@@ -398,5 +456,47 @@ func (c *Checker) breakRow(stream string, at, recordSeq int64, recordType, lineH
 	ad.InsertAttrString(AttrLineHash, lineHash)
 	_ = ad.Set(AttrBreaks, breaks)
 	ad.InsertAttrString(AttrDetail, strings.Join(details, "; "))
+	return ad
+}
+
+// Attributes of an unstorable row.
+const (
+	AttrUnstorable = "Unstorable" // true on a check row stored without its details
+	AttrError      = "Error"      // the HTCondorDB's refusal
+)
+
+// maxErrorText bounds the refusal kept in an unstorable row.
+const maxErrorText = 1024
+
+// Unstorable returns the row stored in place of row when the HTCondorDB refuses row itself: its
+// identity (Source, StreamId, Seq, the source identity, LineHash, CheckKey) and the refusal. A
+// record becomes an audit.unstorable row carrying its RecordType; a check row keeps its Type and
+// key, marked Unstorable, so it is still found and still counted once.
+func Unstorable(row *classad.ClassAd, cause error) *classad.ClassAd {
+	ad := classad.New()
+	for _, name := range []string{AttrSource, audit.AttrStreamID, audit.AttrSeq, audit.AttrTime, audit.AttrHost,
+		audit.AttrSubsys, audit.AttrDaemonName, AttrLineHash, AttrIngestTime, AttrCheckKey, AttrRecordSeq} {
+		if e, ok := row.Lookup(name); ok {
+			ad.InsertExpr(name, e)
+		}
+	}
+	typ, _ := row.EvaluateAttrString(audit.AttrType)
+	if IsCheckType(typ) {
+		ad.InsertAttrString(audit.AttrType, typ)
+		ad.InsertAttrBool(AttrUnstorable, true)
+	} else {
+		ad.InsertAttrString(audit.AttrType, TypeUnstorable)
+		if typ != "" {
+			ad.InsertAttrString(AttrRecordType, typ)
+		}
+	}
+	text := "unknown"
+	if cause != nil {
+		text = strings.ToValidUTF8(cause.Error(), "?")
+	}
+	if len(text) > maxErrorText {
+		text = text[:maxErrorText]
+	}
+	ad.InsertAttrString(AttrError, text)
 	return ad
 }

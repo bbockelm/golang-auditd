@@ -16,6 +16,7 @@ type Metrics struct {
 	Connected        *prometheus.GaugeVec   // labels: source
 	SourcesByState   *prometheus.GaugeVec   // labels: state
 	DuplicateSources prometheus.Gauge
+	Unstorable       *prometheus.CounterVec // labels: source
 }
 
 // NewMetrics builds an unregistered metric set.
@@ -38,13 +39,14 @@ func NewMetrics() *Metrics {
 		Connected:       gv("connected", "1 while an AUDIT_READ stream to the source is open.", "source"),
 		SourcesByState:  gv("sources", "Audit sources by state (connecting, catching_up, following, error, absent).", "state"),
 		DuplicateSources: prometheus.NewGauge(prometheus.GaugeOpts{Namespace: ns, Name: "duplicate_sources",
-			Help: "Sources found in the last discovery pass that reach a daemon another source already follows, and are not followed twice."}),
+			Help: "Discovered sources in the last discovery pass at a static source's address, and not followed twice."}),
+		Unstorable: cv("unstorable_total", "Rows the HTCondorDB refused repeatedly, each stored as a stand-in (audit.unstorable, or a check row marked Unstorable), by source.", "source"),
 	}
 }
 
 func (m *Metrics) collectors() []prometheus.Collector {
 	return []prometheus.Collector{m.Records, m.ChainBreaks, m.Gaps, m.GapRecords, m.StreamChanges,
-		m.RejectedSources, m.LagRecords, m.Connected, m.SourcesByState, m.DuplicateSources}
+		m.RejectedSources, m.LagRecords, m.Connected, m.SourcesByState, m.DuplicateSources, m.Unstorable}
 }
 
 // Describe implements prometheus.Collector.
@@ -61,8 +63,11 @@ func (m *Metrics) Collect(ch chan<- prometheus.Metric) {
 	}
 }
 
-// forget drops a source's per-source gauges.
+// forget drops every series of a source.
 func (m *Metrics) forget(source string) {
+	for _, v := range []*prometheus.CounterVec{m.Records, m.ChainBreaks, m.Gaps, m.GapRecords, m.StreamChanges, m.Unstorable} {
+		v.DeleteLabelValues(source)
+	}
 	m.LagRecords.DeleteLabelValues(source)
 	m.Connected.DeleteLabelValues(source)
 }

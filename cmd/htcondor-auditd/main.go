@@ -31,7 +31,10 @@ import (
 
 	"github.com/bbockelm/golang-auditd/collect"
 	"github.com/bbockelm/golang-auditd/dbconn"
+	"github.com/bbockelm/golang-auditd/internal/hostcheck"
+	"github.com/bbockelm/golang-auditd/inventory"
 	"github.com/bbockelm/golang-auditd/store"
+	"github.com/bbockelm/golang-auditd/summary"
 )
 
 // Subsys is auditd's HTCondor subsystem.
@@ -163,8 +166,27 @@ func (m *manager) apply(cfg *config.Config) error {
 	}
 	m.stopLocked()
 
-	conn := store.NewConn(dbconn.Dialer(m.cfg.Load, func(c *config.Config) string { return get(c, "AUDITD_HTCONDORDB") }), 0)
-	disc := &collect.Discovery{Constraint: s.constraint, Static: s.static}
+	dialer := dbconn.Dialer(m.cfg.Load, func(c *config.Config) string { return get(c, "AUDITD_HTCONDORDB") })
+	conn := store.NewConn(dialer, 0)
+	// Rollups and the inventory run long aggregates; they use a connection of their own.
+	aux := store.NewConn(dialer, auxCallTimeout)
+	auxStore := store.New(aux, s.archive)
+	rollup, err := summary.New(summary.Config{Store: auxStore, Interval: s.rollupInterval,
+		RawMaxAge: time.Duration(s.archive.MaxAge * float64(time.Second)), MaxAge: s.summaryMaxAge, Logger: m.log})
+	if err != nil {
+		return err
+	}
+	var inv *inventory.Service
+	if s.inventoryOn {
+		inv, err = inventory.New(inventory.Config{Store: auxStore, Collector: collect.PoolCollector{Address: s.pool},
+			Constraint: s.inventoryConstraint, Interval: s.inventoryInterval, MaxAge: s.inventoryMaxAge,
+			Logger: m.log})
+		if err != nil {
+			return err
+		}
+	}
+	disc := &collect.Discovery{Constraint: s.constraint, Static: s.static,
+		Lookups: hostcheck.Lookups{SkipReverse: !s.reverseDNS}}
 	if s.constraint != "" {
 		disc.Collector = collect.PoolCollector{Address: s.pool}
 	}
@@ -185,9 +207,17 @@ func (m *manager) apply(cfg *config.Config) error {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		var wg sync.WaitGroup
+		wg.Go(func() { rollup.Run(ctx) })
+		if inv != nil {
+			wg.Go(func() { inv.Run(ctx) })
+		}
+		wg.Go(func() { checkTextIndexes(ctx, auxStore, m.log) })
 		if err := svc.Run(ctx); err != nil && ctx.Err() == nil {
 			m.log.Error("collector stopped", "err", err)
 		}
+		wg.Wait()
+		aux.Close()
 	}()
 	m.cancel, m.done, m.conn, m.sig = cancel, done, conn, s.signature()
 	db := s.db
@@ -195,8 +225,43 @@ func (m *manager) apply(cfg *config.Config) error {
 		db = "(local HTCondorDB)"
 	}
 	m.log.Info("collecting audit journals", "htcondordb", db, "constraint", s.constraint,
-		"static_sources", len(s.static), "token_file", s.tokenFile != "")
+		"static_sources", len(s.static), "token_file", s.tokenFile != "", "inventory", s.inventoryOn,
+		"rollup_interval", s.rollupInterval)
 	return nil
+}
+
+// auxCallTimeout bounds one call of the rollups and the inventory.
+const auxCallTimeout = 5 * time.Minute
+
+// checkTextIndexes waits until the audit archive can be read, then checks its text indexes. It
+// adds missing ones when auditd may (ADMINISTRATOR or DAEMON at the HTCondorDB), and otherwise
+// logs how an operator adds them.
+func checkTextIndexes(ctx context.Context, st *store.Store, log *slog.Logger) {
+	t := time.NewTimer(5 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		status, err := st.CheckTextIndexes(ctx)
+		if err != nil {
+			t.Reset(30 * time.Second)
+			continue
+		}
+		if len(status.Missing) == 0 {
+			return
+		}
+		if err := st.AddTextIndexes(ctx, status.Missing); err == nil {
+			log.Info("added text indexes to the audit archive", "indexes", fmt.Sprint(status.Missing))
+			return
+		}
+		log.Warn("the audit archive lacks text indexes; search scans instead. An operator with ADMINISTRATOR at "+
+			"the HTCondorDB adds them with: "+store.TextIndexCommand(), "missing", fmt.Sprint(status.Missing),
+			"present", fmt.Sprint(status.Present))
+		return
+	}
 }
 
 // read is auditd's AUDIT_READ: the client security configuration current at the time of the

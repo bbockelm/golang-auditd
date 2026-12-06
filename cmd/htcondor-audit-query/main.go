@@ -1,24 +1,22 @@
 // Command htcondor-audit-query answers audit questions from the tables htcondor-auditd keeps in
-// an HTCondorDB.
+// an HTCondorDB. Every command takes -json.
 //
-//	htcondor-audit-query [-db ADDR] failed-auth [-since DUR] [-by peer|user]
-//	htcondor-audit-query [-db ADDR] session <SessionRef>
-//	htcondor-audit-query [-db ADDR] credential <jti-or-cert-sha256>
-//	htcondor-audit-query [-db ADDR] sources
+//	htcondor-audit-query [-db ADDR] [-json] COMMAND [ARGS]
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
 
-	"github.com/PelicanPlatform/classad/classad"
 	"github.com/htcondor/golang-htcondor/audit"
 	"github.com/htcondor/golang-htcondor/config"
 
@@ -26,27 +24,66 @@ import (
 	"github.com/bbockelm/golang-auditd/ingest"
 	"github.com/bbockelm/golang-auditd/query"
 	"github.com/bbockelm/golang-auditd/store"
+	"github.com/bbockelm/golang-auditd/summary"
 )
 
 const usage = `htcondor-audit-query: audit questions answered from an HTCondorDB
 
-  htcondor-audit-query [-db ADDR] [-token FILE] [-timeout DUR] COMMAND [ARGS]
+  htcondor-audit-query [-db ADDR] [-token FILE] [-timeout DUR] [-json] COMMAND [ARGS]
+
+Windowed commands take -since DUR (how far back; 0 is everything), -until DUR
+(how long ago the window ends), -mode auto|raw|summary, and the paged ones
+-limit N and -cursor C (the "next" a previous page printed). In mode auto a
+window longer than 48h, or with no start, is read from the summary tables.
 
 Commands:
-  failed-auth [-since DUR] [-by peer|user]
-        counts of failed handshakes (handshake.failed), failed authentication
-        attempts (auth.attempt with Outcome "failure") and refused commands
-        (authz.denied), by peer host or by user. -since defaults to 24h; 0 is all.
+  failed-auth [-since 24h] [-by peer|user]
+        failed handshakes, failed authentication attempts and refused commands
   session <SessionRef>
-        every record of one session, across daemons, oldest first
-  credential <jti-or-cert-sha256>
-        where a token (by its jti) or certificate (by its SHA-256) was used
+        every record of one session, oldest first, and its summary
+  credential <jti|cert-sha256|CredKey> [-since 0]
+        where a token or certificate was used
   sources
         the audit sources and how far each has been collected
+  search <query> [-since 0] [-type T[,T]] [-field all|identity|credential|error]
+        full-text search of the records, newest first. A query is words that
+        must all match: word, prefix*, "a phrase", -excluded
+  peers [-since 24h] [-peer HOST]
+        per peer host: records, failures, denials, identities
+  identities [-since 24h] [-identity ID]
+        per identity: records, failures, denials, peers, daemons
+  actors [-since 24h] [-actor A] [-on-behalf-of B]
+        application events: who acted on behalf of whom, on what
+  resumed-elsewhere [-since 24h]
+        sessions resumed from a host other than the one that created them
+  versions [FILTER...] [-absent]
+        daemons in the inventory, by version. FILTER terms: condor<24.0.5,
+        condor:24.0 (prefix), go>=v0.30, os:el8, arch=aarch64, subsys=schedd,
+        or a word matched against names and addresses
+  coverage
+        daemons whose audit trail is not collected
+  changes [-since 0] [-kind appear|disappear|version|os] [-daemon NAME]
+        inventory changes, newest first
+  text-indexes [-add]
+        the audit archive's text indexes; -add adds the missing ones (needs
+        ADMINISTRATOR at the HTCondorDB)
 
 -db defaults to AUDITD_HTCONDORDB, else the local HTCondorDB (HTCONDORDB_ADDRESS_FILE,
 $(LOG)/.htcondordb_address or HTCONDORDB_HOST). Reading needs READ at the HTCondorDB.
 `
+
+// dbClient is what the commands use; *dbrpc.Client is one.
+type dbClient interface {
+	query.Reader
+	store.TextIndexDB
+}
+
+// options are the global settings a command runs with.
+type options struct {
+	json      bool
+	rawMaxAge time.Duration
+	now       time.Time
+}
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
@@ -61,6 +98,7 @@ func run(args []string, out io.Writer) error {
 	dbAddr := fs.String("db", "", "HTCondorDB address")
 	token := fs.String("token", "", "token file to authenticate with")
 	timeout := fs.Duration("timeout", time.Minute, "how long the query may take")
+	asJSON := fs.Bool("json", false, "print JSON")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -77,9 +115,15 @@ func run(args []string, out io.Writer) error {
 		v, _ := cfg.Get("AUDITD_HTCONDORDB")
 		explicit = v
 	}
+	opts := options{json: *asJSON, now: time.Now()}
+	if v, _ := cfg.Get("AUDITD_MAX_AGE"); strings.TrimSpace(v) != "" {
+		if d, ok := parseAge(v); ok {
+			opts.rawMaxAge = d
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
-	connect := func() (query.DB, func(), error) {
+	connect := func() (dbClient, func(), error) {
 		addr, err := dbconn.Locate(cfg, explicit)
 		if err != nil {
 			return nil, nil, err
@@ -90,80 +134,288 @@ func run(args []string, out io.Writer) error {
 		}
 		return c, closeFn, nil
 	}
-	return dispatch(ctx, fs.Arg(0), fs.Args()[1:], connect, out, time.Now())
+	return dispatch(ctx, fs.Arg(0), fs.Args()[1:], connect, out, opts)
+}
+
+// parseAge reads an age as auditd's settings do: seconds, or a number with s, m, h, d or w.
+func parseAge(v string) (time.Duration, bool) {
+	v = strings.ToLower(strings.TrimSpace(v))
+	mult := time.Second
+	for suffix, m := range map[string]time.Duration{"w": 7 * 24 * time.Hour, "d": 24 * time.Hour, "h": time.Hour, "m": time.Minute, "s": time.Second} {
+		if strings.HasSuffix(v, suffix) {
+			mult, v = m, strings.TrimSuffix(v, suffix)
+			break
+		}
+	}
+	f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+	if err != nil || f < 0 {
+		return 0, false
+	}
+	return time.Duration(f * float64(mult)), true
+}
+
+// cmdFlags are the flags a command may take.
+type cmdFlags struct {
+	fs            *flag.FlagSet
+	json          *bool
+	since, until  *time.Duration
+	mode          *string
+	limit         *int
+	cursor        *string
+	window, paged bool
+}
+
+func newFlags(name string, sinceDefault time.Duration, windowed, paged bool) *cmdFlags {
+	c := &cmdFlags{fs: flag.NewFlagSet(name, flag.ContinueOnError), window: windowed, paged: paged}
+	c.fs.SetOutput(io.Discard)
+	c.json = c.fs.Bool("json", false, "print JSON")
+	if windowed {
+		c.since = c.fs.Duration("since", sinceDefault, "how far back (0: everything)")
+		c.until = c.fs.Duration("until", 0, "how long ago the window ends")
+		c.mode = c.fs.String("mode", query.ModeAuto, "auto, raw or summary")
+	}
+	if paged {
+		c.limit = c.fs.Int("limit", query.DefaultLimit, "rows per page")
+		c.cursor = c.fs.String("cursor", "", "the next page's cursor")
+	}
+	return c
+}
+
+// parse reads flags given before, between or after the positional arguments, and returns those.
+func (c *cmdFlags) parse(args []string) ([]string, error) {
+	var pos []string
+	for {
+		if err := c.fs.Parse(args); err != nil {
+			return nil, fmt.Errorf("%s: %w", c.fs.Name(), err)
+		}
+		args = c.fs.Args()
+		if len(args) == 0 {
+			return pos, nil
+		}
+		pos = append(pos, args[0])
+		args = args[1:]
+	}
+}
+
+func (c *cmdFlags) windowAt(now time.Time) (query.Window, error) {
+	var w query.Window
+	if *c.since > 0 {
+		w.Since = now.Add(-*c.since)
+	}
+	if *c.until > 0 {
+		w.Until = now.Add(-*c.until)
+	}
+	w.Mode = *c.mode
+	switch w.Mode {
+	case query.ModeAuto, query.ModeRaw, query.ModeSummary:
+		return w, nil
+	}
+	return w, fmt.Errorf("-mode %q: want auto, raw or summary", w.Mode)
+}
+
+func (c *cmdFlags) page() query.Page { return query.Page{Limit: *c.limit, Cursor: *c.cursor} }
+
+// commands lists the command names, for the unknown-command error.
+var commands = []string{"failed-auth", "session", "credential", "sources", "search", "peers", "identities", "actors",
+	"resumed-elsewhere", "versions", "coverage", "changes", "text-indexes"}
+
+// call is one command's parsed invocation.
+type call struct {
+	q    *query.Querier
+	db   dbClient
+	pos  []string
+	w    query.Window
+	page query.Page
+	now  time.Time
+}
+
+// runner runs a command and returns its result and how to print it as text.
+type runner func(ctx context.Context, c call) (any, func(io.Writer) error, error)
+
+// command is one command: its arguments, its flags and what it runs.
+type command struct {
+	minArgs, maxArgs int // maxArgs -1: any number
+	since            time.Duration
+	window, paged    bool
+	// setup registers the command's own flags and returns what it runs; check, when set,
+	// validates them before connecting.
+	setup func(fs *flag.FlagSet) (runner, func() error)
+}
+
+func result[T any](r T, err error, show func(io.Writer, T) error) (any, func(io.Writer) error, error) {
+	if err != nil {
+		return nil, nil, err
+	}
+	return r, func(out io.Writer) error { return show(out, r) }, nil
+}
+
+var commandTable = map[string]command{
+	"failed-auth": {since: 24 * time.Hour, window: true, paged: true, setup: func(fs *flag.FlagSet) (runner, func() error) {
+		by := fs.String("by", "peer", "peer or user")
+		check := func() error {
+			if *by != "peer" && *by != "user" {
+				return fmt.Errorf("-by %q: want peer or user", *by)
+			}
+			return nil
+		}
+		return func(ctx context.Context, c call) (any, func(io.Writer) error, error) {
+			r, err := c.q.FailedAuth(ctx, query.FailedAuthRequest{Window: c.w, By: *by, Page: c.page})
+			return result(r, err, printFailedAuth)
+		}, check
+	}},
+	"session": {minArgs: 1, maxArgs: 1, setup: func(*flag.FlagSet) (runner, func() error) {
+		return func(ctx context.Context, c call) (any, func(io.Writer) error, error) {
+			r, err := c.q.Session(ctx, query.SessionRequest{Ref: c.pos[0]})
+			return result(r, err, printSession)
+		}, nil
+	}},
+	"credential": {minArgs: 1, maxArgs: 1, window: true, setup: func(*flag.FlagSet) (runner, func() error) {
+		return func(ctx context.Context, c call) (any, func(io.Writer) error, error) {
+			r, err := c.q.Credential(ctx, query.CredentialRequest{Window: c.w, ID: c.pos[0]})
+			return result(r, err, printCredential)
+		}, nil
+	}},
+	"sources": {setup: func(*flag.FlagSet) (runner, func() error) {
+		return func(ctx context.Context, c call) (any, func(io.Writer) error, error) {
+			r, err := c.q.Sources(ctx)
+			return result(r, err, func(out io.Writer, r *query.SourcesResult) error { return printSources(out, r, c.now) })
+		}, nil
+	}},
+	"search": {minArgs: 1, maxArgs: -1, window: true, paged: true, setup: func(fs *flag.FlagSet) (runner, func() error) {
+		typeF := fs.String("type", "", "record types, comma separated")
+		field := fs.String("field", query.FieldAll, "all, identity, credential or error")
+		return func(ctx context.Context, c call) (any, func(io.Writer) error, error) {
+			var types []string
+			for _, t := range strings.Split(*typeF, ",") {
+				if t = strings.TrimSpace(t); t != "" {
+					types = append(types, t)
+				}
+			}
+			r, err := c.q.Search(ctx, query.SearchRequest{Window: c.w, Query: strings.Join(c.pos, " "), Field: *field,
+				Types: types, Page: c.page})
+			return result(r, err, printSearch)
+		}, nil
+	}},
+	"peers": {since: 24 * time.Hour, window: true, paged: true, setup: func(fs *flag.FlagSet) (runner, func() error) {
+		peer := fs.String("peer", "", "one peer host")
+		return func(ctx context.Context, c call) (any, func(io.Writer) error, error) {
+			r, err := c.q.Peers(ctx, query.PeersRequest{Window: c.w, Peer: *peer, Page: c.page})
+			return result(r, err, printPeers)
+		}, nil
+	}},
+	"identities": {since: 24 * time.Hour, window: true, paged: true, setup: func(fs *flag.FlagSet) (runner, func() error) {
+		ident := fs.String("identity", "", "one identity")
+		return func(ctx context.Context, c call) (any, func(io.Writer) error, error) {
+			r, err := c.q.Identities(ctx, query.IdentitiesRequest{Window: c.w, Identity: *ident, Page: c.page})
+			return result(r, err, printIdentities)
+		}, nil
+	}},
+	"actors": {since: 24 * time.Hour, window: true, paged: true, setup: func(fs *flag.FlagSet) (runner, func() error) {
+		actor := fs.String("actor", "", "one actor")
+		obo := fs.String("on-behalf-of", "", "one identity acted for")
+		return func(ctx context.Context, c call) (any, func(io.Writer) error, error) {
+			r, err := c.q.Actors(ctx, query.ActorsRequest{Window: c.w, Actor: *actor, OnBehalfOf: *obo, Page: c.page})
+			return result(r, err, printActors)
+		}, nil
+	}},
+	"resumed-elsewhere": {since: 24 * time.Hour, window: true, paged: true, setup: func(*flag.FlagSet) (runner, func() error) {
+		return func(ctx context.Context, c call) (any, func(io.Writer) error, error) {
+			r, err := c.q.ResumedElsewhere(ctx, query.ResumedElsewhereRequest{Window: c.w, Page: c.page})
+			return result(r, err, printResumed)
+		}, nil
+	}},
+	"versions": {maxArgs: -1, paged: true, setup: func(fs *flag.FlagSet) (runner, func() error) {
+		absent := fs.Bool("absent", false, "include daemons no longer in the collector")
+		return func(ctx context.Context, c call) (any, func(io.Writer) error, error) {
+			r, err := c.q.Versions(ctx, query.VersionsRequest{Filter: strings.Join(c.pos, " "), Absent: *absent, Page: c.page})
+			return result(r, err, printVersions)
+		}, nil
+	}},
+	"coverage": {setup: func(*flag.FlagSet) (runner, func() error) {
+		return func(ctx context.Context, c call) (any, func(io.Writer) error, error) {
+			r, err := c.q.Coverage(ctx)
+			return result(r, err, printCoverage)
+		}, nil
+	}},
+	"changes": {window: true, paged: true, setup: func(fs *flag.FlagSet) (runner, func() error) {
+		kind := fs.String("kind", "", "appear, disappear, version or os")
+		daemon := fs.String("daemon", "", "part of a daemon's name")
+		return func(ctx context.Context, c call) (any, func(io.Writer) error, error) {
+			r, err := c.q.Changes(ctx, query.ChangesRequest{Since: c.w.Since, Kind: *kind, Daemon: *daemon, Page: c.page})
+			return result(r, err, printChanges)
+		}, nil
+	}},
+	"text-indexes": {setup: func(fs *flag.FlagSet) (runner, func() error) {
+		add := fs.Bool("add", false, "add the missing text indexes")
+		return func(ctx context.Context, c call) (any, func(io.Writer) error, error) {
+			r, err := query.TextIndexes(ctx, c.db, *add)
+			if r == nil {
+				return nil, nil, err
+			}
+			// What the archive has is printed even when adding failed; the failure is the error.
+			return r, func(out io.Writer) error { printTextIndexes(out, r); return err }, nil
+		}, nil
+	}},
 }
 
 // dispatch runs one command. connect opens the database once the arguments are known to be good.
-func dispatch(ctx context.Context, cmd string, args []string, connect func() (query.DB, func(), error), out io.Writer, now time.Time) error {
-	switch cmd {
-	case "failed-auth":
-		fs := flag.NewFlagSet("failed-auth", flag.ContinueOnError)
-		since := fs.Duration("since", 24*time.Hour, "how far back to count (0: everything)")
-		by := fs.String("by", "peer", "group by peer or user")
-		if err := fs.Parse(args); err != nil {
-			return err
-		}
-		if *by != "peer" && *by != "user" {
-			return fmt.Errorf("-by %q: want peer or user", *by)
-		}
-		var from time.Time
-		if *since > 0 {
-			from = now.Add(-*since)
-		}
-		db, done, err := connect()
-		if err != nil {
-			return err
-		}
-		defer done()
-		rows, err := query.FailedAuth(ctx, db, from, *by)
-		if err != nil {
-			return err
-		}
-		return printFailedAuth(out, *by, rows)
-	case "session":
-		if len(args) != 1 {
-			return errors.New("session takes one SessionRef")
-		}
-		db, done, err := connect()
-		if err != nil {
-			return err
-		}
-		defer done()
-		ads, err := query.Session(ctx, db, args[0])
-		if err != nil {
-			return err
-		}
-		return printSession(out, ads)
-	case "credential":
-		if len(args) != 1 {
-			return errors.New("credential takes one token jti or certificate SHA-256")
-		}
-		db, done, err := connect()
-		if err != nil {
-			return err
-		}
-		defer done()
-		uses, err := query.Credential(ctx, db, args[0])
-		if err != nil {
-			return err
-		}
-		return printCredential(out, uses)
-	case "sources":
-		if len(args) != 0 {
-			return errors.New("sources takes no arguments")
-		}
-		db, done, err := connect()
-		if err != nil {
-			return err
-		}
-		defer done()
-		ads, err := query.Sources(ctx, db)
-		if err != nil {
-			return err
-		}
-		return printSources(out, ads, now)
+func dispatch(ctx context.Context, cmd string, args []string, connect func() (dbClient, func(), error), out io.Writer, o options) error {
+	spec, ok := commandTable[cmd]
+	if !ok {
+		return fmt.Errorf("unknown command %q (want %s)", cmd, strings.Join(commands, ", "))
 	}
-	return fmt.Errorf("unknown command %q (want failed-auth, session, credential or sources)", cmd)
+	f := newFlags(cmd, spec.since, spec.window, spec.paged)
+	run, check := spec.setup(f.fs)
+	pos, err := f.parse(args)
+	if err != nil {
+		return err
+	}
+	if err := checkArgs(cmd, spec, len(pos)); err != nil {
+		return err
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			return err
+		}
+	}
+	c := call{pos: pos, now: o.now}
+	if spec.window {
+		if c.w, err = f.windowAt(o.now); err != nil {
+			return err
+		}
+	}
+	if spec.paged {
+		c.page = f.page()
+	}
+	db, done, err := connect()
+	if err != nil {
+		return err
+	}
+	defer done()
+	c.db = db
+	c.q = &query.Querier{DB: db, RawMaxAge: o.rawMaxAge, Now: func() time.Time { return o.now }}
+	res, text, err := run(ctx, c)
+	if err != nil {
+		return err
+	}
+	if o.json || *f.json {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		return enc.Encode(res)
+	}
+	return text(out)
+}
+
+func checkArgs(cmd string, spec command, n int) error {
+	switch {
+	case n >= spec.minArgs && (spec.maxArgs < 0 || n <= spec.maxArgs):
+		return nil
+	case spec.maxArgs == 0:
+		return fmt.Errorf("%s takes no arguments", cmd)
+	case spec.maxArgs == 1:
+		return fmt.Errorf("%s takes one argument", cmd)
+	}
+	return fmt.Errorf("%s needs an argument", cmd)
 }
 
 // table returns a tabwriter on out. It buffers until Flush, which returns any write error, so the
@@ -177,33 +429,96 @@ func orDash(s string) string {
 	return s
 }
 
-func printFailedAuth(out io.Writer, by string, rows []query.FailedAuthRow) error {
-	w := table(out)
-	_, _ = fmt.Fprintf(w, "%s\tHANDSHAKE\tAUTH\tAUTHZ\tTOTAL\n", strings.ToUpper(by))
-	for _, r := range rows {
-		_, _ = fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\n", orDash(r.Key), r.Handshake, r.Auth, r.Authz, r.Total())
+func ts(t time.Time) string {
+	if t.IsZero() {
+		return "-"
 	}
-	return w.Flush()
+	return t.UTC().Format(time.RFC3339)
 }
 
-func str(ad *classad.ClassAd, name string) string {
-	v, _ := ad.EvaluateAttrString(name)
-	return v
+func nsTime(ns int64) string { return ts(query.TimeOf(ns)) }
+
+// basisLine says what a result was read from.
+func basisLine(out io.Writer, b query.Basis) {
+	line := "from " + b.Source
+	if b.Table != "" {
+		line += " (" + b.Table + ")"
+	}
+	if !b.From.IsZero() || !b.To.IsZero() {
+		line += ", " + ts(b.From) + " to " + ts(b.To)
+	}
+	if b.Source == query.SourceSummary {
+		line += ", covered through " + ts(b.CoveredThrough)
+		if b.Pending > 0 {
+			line += fmt.Sprintf(", %d periods pending", b.Pending)
+		}
+	}
+	if b.Reason != "" {
+		line += ": " + b.Reason
+	}
+	_, _ = fmt.Fprintln(out, "# "+line)
 }
 
-func printSession(out io.Writer, ads []*classad.ClassAd) error {
+func nextLine(out io.Writer, p query.PageInfo) {
+	if p.Next != "" {
+		_, _ = fmt.Fprintf(out, "# more: -cursor %s\n", p.Next)
+	}
+}
+
+func names(n summary.Names) string {
+	s := strings.Join(n.List, ",")
+	if n.Truncated {
+		s += ",..."
+	}
+	return orDash(s)
+}
+
+func printFailedAuth(out io.Writer, r *query.FailedAuthResult) error {
+	basisLine(out, r.Basis)
+	w := table(out)
+	_, _ = fmt.Fprintf(w, "%s\tHANDSHAKE\tAUTH\tAUTHZ\tTOTAL\n", strings.ToUpper(r.By))
+	for _, c := range r.Rows {
+		_, _ = fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\n", orDash(c.Key), c.Handshake, c.Auth, c.Authz, c.Total)
+	}
+	err := w.Flush()
+	nextLine(out, r.PageInfo)
+	return err
+}
+
+func rs(r query.Record, name string) string {
+	if v, ok := r[name].(string); ok {
+		return v
+	}
+	return ""
+}
+
+func rtime(r query.Record) string {
+	if ns, ok := r[audit.AttrTime].(int64); ok {
+		return query.TimeOf(ns).Format(time.RFC3339Nano)
+	}
+	return "-"
+}
+
+func printSession(out io.Writer, r *query.SessionResult) error {
+	basisLine(out, r.Basis)
 	w := table(out)
 	_, _ = fmt.Fprintln(w, "TIME\tHOST\tSUBSYS\tTYPE\tOUTCOME\tPEER\tUSER\tCOMMAND")
-	for _, ad := range ads {
-		t := "-"
-		if ns, ok := ad.EvaluateAttrInt(audit.AttrTime); ok {
-			t = time.Unix(0, ns).UTC().Format(time.RFC3339Nano)
-		}
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", t, orDash(str(ad, audit.AttrHost)), orDash(str(ad, audit.AttrSubsys)),
-			orDash(str(ad, audit.AttrType)), orDash(str(ad, audit.AttrOutcome)), orDash(str(ad, audit.AttrPeer)),
-			orDash(firstOf(str(ad, audit.AttrUser), str(ad, audit.AttrAuthenticatedAs))), orDash(str(ad, audit.AttrCommandName)))
+	for _, rec := range r.Records {
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", rtime(rec), orDash(rs(rec, audit.AttrHost)), orDash(rs(rec, audit.AttrSubsys)),
+			orDash(rs(rec, audit.AttrType)), orDash(rs(rec, audit.AttrOutcome)), orDash(rs(rec, audit.AttrPeer)),
+			orDash(firstOf(rs(rec, audit.AttrUser), rs(rec, audit.AttrAuthenticatedAs))), orDash(rs(rec, audit.AttrCommandName)))
 	}
-	return w.Flush()
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if s := r.Summary; s != nil {
+		_, err := fmt.Fprintf(out, "# summary: identity %s, created from %s, first %s, last %s, %d records, %d resumptions "+
+			"(%d failed), peers %s, daemons %s, ended %t %s, resumed elsewhere %t %s\n", orDash(s.Identity), orDash(s.CreatingPeer),
+			nsTime(s.First), nsTime(s.Last), s.Records, s.Resumptions, s.ResumeFailures, names(s.Peers), names(s.Daemons),
+			s.Ended, s.EndedReason, s.ResumedElsewhere, names(s.ElsewherePeers))
+		return err
+	}
+	return nil
 }
 
 func firstOf(vs ...string) string {
@@ -215,37 +530,171 @@ func firstOf(vs ...string) string {
 	return ""
 }
 
-func printCredential(out io.Writer, uses []query.CredentialUse) error {
+func printCredential(out io.Writer, r *query.CredentialResult) error {
+	basisLine(out, r.Basis)
+	if s := r.Summary; s != nil {
+		_, _ = fmt.Fprintf(out, "# %s: issuer %s, subject %s, %d uses (%d failed, %d denied), first %s, last %s\n"+
+			"# hosts %s; daemons %s; users %s\n", s.CredKey, orDash(s.Issuer), orDash(firstOf(s.Subject, s.CertSubject)),
+			s.Records, s.Failures, s.Denials, nsTime(s.First), nsTime(s.Last), names(s.Hosts), names(s.Daemons), names(s.Users))
+	} else {
+		_, _ = fmt.Fprintln(out, "# no uses found")
+	}
+	if len(r.Uses) == 0 {
+		return nil
+	}
 	w := table(out)
 	_, _ = fmt.Fprintln(w, "HOST\tSUBSYS\tDAEMON\tTYPE\tOUTCOME\tCOUNT\tFIRST\tLAST")
-	ts := func(t time.Time) string {
-		if t.IsZero() {
-			return "-"
-		}
-		return t.UTC().Format(time.RFC3339)
-	}
-	for _, u := range uses {
+	for _, u := range r.Uses {
 		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", orDash(u.Host), orDash(u.Subsys), orDash(u.DaemonName),
 			orDash(u.Type), orDash(u.Outcome), u.Count, ts(u.First), ts(u.Last))
 	}
 	return w.Flush()
 }
 
-func printSources(out io.Writer, ads []*classad.ClassAd, now time.Time) error {
+func printSources(out io.Writer, r *query.SourcesResult, now time.Time) error {
 	w := table(out)
 	_, _ = fmt.Fprintln(w, "SOURCE\tSTATE\tAPPLIED\tHEAD\tLAG\tBREAKS\tGAPS\tLAST RECORD\tERROR")
-	num := func(ad *classad.ClassAd, name string) int64 {
-		v, _ := ad.EvaluateAttrInt(name)
+	num := func(rec query.Record, name string) int64 {
+		v, _ := rec[name].(int64)
 		return v
 	}
-	for _, ad := range ads {
+	for _, rec := range r.Sources {
 		last := "-"
-		if t := num(ad, store.AttrLastRecordTime); t > 0 {
+		if t := num(rec, store.AttrLastRecordTime); t > 0 {
 			last = now.Sub(time.Unix(t, 0)).Truncate(time.Second).String() + " ago"
 		}
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%d\t%d\t%d\t%s\t%s\n", str(ad, ingest.AttrSource), orDash(str(ad, store.AttrState)),
-			num(ad, store.AttrAppliedSeq), num(ad, store.AttrHeadSeq), num(ad, store.AttrLagRecords),
-			num(ad, store.AttrChainBreaks), num(ad, store.AttrGaps), last, orDash(str(ad, store.AttrLastError)))
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%d\t%d\t%d\t%s\t%s\n", rs(rec, ingest.AttrSource), orDash(rs(rec, store.AttrState)),
+			num(rec, store.AttrAppliedSeq), num(rec, store.AttrHeadSeq), num(rec, store.AttrLagRecords),
+			num(rec, store.AttrChainBreaks), num(rec, store.AttrGaps), last, orDash(rs(rec, store.AttrLastError)))
 	}
 	return w.Flush()
+}
+
+func printSearch(out io.Writer, r *query.SearchResult) error {
+	if !r.Supported {
+		_, err := fmt.Fprintln(out, "# search unavailable: "+r.Message)
+		return err
+	}
+	basisLine(out, r.Basis)
+	w := table(out)
+	_, _ = fmt.Fprintln(w, "TIME\tHOST\tTYPE\tOUTCOME\tPEER\tIDENTITY\tERROR")
+	for _, rec := range r.Records {
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", rtime(rec), orDash(rs(rec, audit.AttrHost)), orDash(rs(rec, audit.AttrType)),
+			orDash(rs(rec, audit.AttrOutcome)), orDash(rs(rec, audit.AttrPeer)),
+			orDash(firstOf(rs(rec, ingest.AttrIdentity), rs(rec, audit.AttrActor))), orDash(rs(rec, audit.AttrError)))
+	}
+	err := w.Flush()
+	nextLine(out, r.PageInfo)
+	return err
+}
+
+func printPeers(out io.Writer, r *query.PeersResult) error {
+	basisLine(out, r.Basis)
+	w := table(out)
+	_, _ = fmt.Fprintln(w, "PEER\tRECORDS\tFAILURES\tDENIALS\tFIRST\tLAST\tIDENTITIES")
+	for _, p := range r.Rows {
+		_, _ = fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%s\t%s\t%s\n", p.PeerHost, p.Records, p.Failures, p.Denials, nsTime(p.First),
+			nsTime(p.Last), names(p.Identities))
+	}
+	err := w.Flush()
+	nextLine(out, r.PageInfo)
+	return err
+}
+
+func printIdentities(out io.Writer, r *query.IdentitiesResult) error {
+	basisLine(out, r.Basis)
+	w := table(out)
+	_, _ = fmt.Fprintln(w, "IDENTITY\tRECORDS\tFAILURES\tDENIALS\tFIRST\tLAST\tPEERS\tDAEMONS")
+	for _, p := range r.Rows {
+		_, _ = fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%s\t%s\t%s\t%s\n", p.Identity, p.Records, p.Failures, p.Denials, nsTime(p.First),
+			nsTime(p.Last), names(p.Peers), names(p.Daemons))
+	}
+	err := w.Flush()
+	nextLine(out, r.PageInfo)
+	return err
+}
+
+func printActors(out io.Writer, r *query.ActorsResult) error {
+	basisLine(out, r.Basis)
+	w := table(out)
+	_, _ = fmt.Fprintln(w, "ACTOR\tON BEHALF OF\tTYPE\tRECORDS\tFAILED\tDENIED\tLAST\tTARGETS")
+	for _, a := range r.Rows {
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d\t%d\t%s\t%s\n", orDash(a.Actor), orDash(a.OnBehalfOf), a.Type, a.Records,
+			a.Failures, a.Denials, nsTime(a.Last), names(a.Targets))
+	}
+	err := w.Flush()
+	nextLine(out, r.PageInfo)
+	return err
+}
+
+func printResumed(out io.Writer, r *query.ResumedElsewhereResult) error {
+	basisLine(out, r.Basis)
+	w := table(out)
+	_, _ = fmt.Fprintln(w, "SESSION\tIDENTITY\tCREATED FROM\tRESUMED FROM\tRESUMPTIONS\tFIRST\tLAST")
+	for _, s := range r.Sessions {
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%s\t%s\n", s.SessionRef, orDash(s.Identity), orDash(s.CreatingPeer),
+			names(s.ElsewherePeers), s.Resumptions, nsTime(s.First), nsTime(s.Last))
+	}
+	err := w.Flush()
+	nextLine(out, r.PageInfo)
+	return err
+}
+
+func printVersions(out io.Writer, r *query.VersionsResult) error {
+	w := table(out)
+	_, _ = fmt.Fprintln(w, "SUBSYS\tVERSION\tDAEMONS")
+	for _, v := range r.ByVersion {
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%d\n", v.Subsys, orDash(v.Version), v.Daemons)
+	}
+	_, _ = fmt.Fprintln(w, "\t\t")
+	_, _ = fmt.Fprintln(w, "DAEMON\tVERSION\tGO\tOS\tARCH\tAUDIT\tPRESENT\tLAST SEEN")
+	for _, d := range r.Daemons {
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%t\t%t\t%s\n", d.Key, orDash(d.Version), orDash(d.GolangHTCondorVersion),
+			orDash(d.OS), orDash(d.Arch), d.AuditStream, d.Present, ts(time.Unix(d.LastSeen, 0)))
+	}
+	err := w.Flush()
+	if len(r.Unknown) > 0 {
+		keys := make([]string, len(r.Unknown))
+		for i, d := range r.Unknown {
+			keys[i] = d.Key
+		}
+		_, _ = fmt.Fprintf(out, "# version unknown (not published): %s\n", strings.Join(keys, ", "))
+	}
+	nextLine(out, r.PageInfo)
+	return err
+}
+
+func printCoverage(out io.Writer, r *query.CoverageResult) error {
+	_, _ = fmt.Fprintf(out, "# %d daemons present, %d followed\n", r.Daemons, r.Following)
+	w := table(out)
+	_, _ = fmt.Fprintln(w, "DAEMON\tREASON\tGO\tVERSION\tSOURCE\tSTATE\tERROR")
+	for _, g := range r.Gaps {
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%t\t%s\t%s\t%s\t%s\n", g.Daemon.Key, g.Reason, g.Daemon.Go, orDash(g.Daemon.Version),
+			orDash(g.Source), orDash(g.State), orDash(g.LastError))
+	}
+	return w.Flush()
+}
+
+func printChanges(out io.Writer, r *query.ChangesResult) error {
+	w := table(out)
+	_, _ = fmt.Fprintln(w, "TIME\tKIND\tDAEMON\tATTRIBUTE\tBEFORE\tAFTER")
+	for _, c := range r.Changes {
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", ts(time.Unix(c.Time, 0)), c.Kind, c.Key, orDash(c.Attribute),
+			orDash(c.Before), orDash(c.After))
+	}
+	err := w.Flush()
+	nextLine(out, r.PageInfo)
+	return err
+}
+
+func printTextIndexes(out io.Writer, r *query.TextIndexesResult) {
+	for _, p := range r.Present {
+		_, _ = fmt.Fprintf(out, "present: %s\n", strings.Join(p, " "))
+	}
+	for _, m := range r.Missing {
+		_, _ = fmt.Fprintf(out, "missing: %s\n", strings.Join(m, " "))
+	}
+	if len(r.Missing) > 0 && !r.Added {
+		_, _ = fmt.Fprintf(out, "# add them with: %s (needs ADMINISTRATOR at the HTCondorDB)\n", store.TextIndexCommand())
+	}
 }

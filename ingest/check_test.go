@@ -5,7 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,7 +93,11 @@ func feed(t *testing.T, c *Checker, lines [][]byte) (rows []*classad.ClassAd, ch
 	t.Helper()
 	checks = map[string][]*classad.ClassAd{}
 	for _, l := range lines {
-		for _, row := range c.Line(l) {
+		lineRows, restart := c.Line(l)
+		if restart {
+			t.Fatalf("restart requested at %s", l)
+		}
+		for _, row := range lineRows {
 			rows = append(rows, row)
 			if typ, _ := row.EvaluateAttrString(audit.AttrType); typ == TypeChainBreak || typ == TypeGap || typ == TypeStreamChanged {
 				checks[typ] = append(checks[typ], row)
@@ -230,9 +237,9 @@ func TestCheckGap(t *testing.T) {
 	g := newGen("s1")
 	g.records(15)
 	c := checker()
-	rows, restart := c.Header(audit.Header{StreamID: "s1", OldestSeq: 11, HeadSeq: 15, Gap: true, GapFirstSeq: 1, GapLastSeq: 10})
-	if restart || len(rows) != 1 {
-		t.Fatalf("header: restart %t, %d rows", restart, len(rows))
+	rows, restart, err := c.Header(audit.Header{StreamID: "s1", OldestSeq: 11, HeadSeq: 15, Gap: true, GapFirstSeq: 1, GapLastSeq: 10})
+	if err != nil || restart || len(rows) != 1 {
+		t.Fatalf("header: restart %t, %d rows, %v", restart, len(rows), err)
 	}
 	if typ, _ := rows[0].EvaluateAttrString(audit.AttrType); typ != TypeGap {
 		t.Fatalf("header row type %q", typ)
@@ -252,14 +259,15 @@ func TestCheckGap(t *testing.T) {
 	}
 }
 
-// A header naming a different stream resets the cursor to Seq 1 of it and asks for a restart; a
-// stream-starting discontinuity in the lines does the same without one.
+// A header naming a different stream resets the cursor to Seq 1 of it and asks for a restart. In
+// the lines, a stream-starting discontinuity asks for a restart and stores nothing, so the next
+// header names the new stream; any other line of another stream is a break, never a record.
 func TestCheckStreamChange(t *testing.T) {
 	c := checker()
 	c.State = State{StreamID: "old", NextSeq: 41, PrevHash: "abc", RotationSeq: 3}
-	rows, restart := c.Header(audit.Header{StreamID: "new", StreamChanged: true, HeadSeq: 7})
-	if !restart || len(rows) != 1 {
-		t.Fatalf("restart %t, %d rows", restart, len(rows))
+	rows, restart, err := c.Header(audit.Header{StreamID: "new", StreamChanged: true, HeadSeq: 7})
+	if err != nil || !restart || len(rows) != 1 {
+		t.Fatalf("restart %t, %d rows, %v", restart, len(rows), err)
 	}
 	if typ, _ := rows[0].EvaluateAttrString(audit.AttrType); typ != TypeStreamChanged {
 		t.Errorf("row type %q", typ)
@@ -278,12 +286,152 @@ func TestCheckStreamChange(t *testing.T) {
 	b.line(audit.TypeDiscontinuity, func(ad *classad.ClassAd) { ad.InsertAttrString(audit.AttrPrevStreamID, "s1") })
 	b.records(2)
 	c = checker()
-	_, checks := feed(t, c, append(slices.Clone(a.lines), b.lines...))
-	if len(checks[TypeChainBreak]) != 0 || len(checks[TypeStreamChanged]) != 1 {
-		t.Fatalf("checks %v; want one stream_changed and no break", checks)
+	if _, checks := feed(t, c, a.lines); len(checks) != 0 {
+		t.Fatalf("checks %v", checks)
 	}
-	if c.State.StreamID != "s2" || c.State.NextSeq != 4 {
+	before := c.State
+	rows, restart = c.Line(b.lines[0])
+	if !restart || len(rows) != 0 || !reflect.DeepEqual(c.State, before) {
+		t.Errorf("stream start in the lines: restart %t, %d rows, state %+v", restart, len(rows), c.State)
+	}
+	rows, restart = c.Line(b.lines[1])
+	if restart || len(rows) != 1 {
+		t.Fatalf("a line of another stream: restart %t, %d rows", restart, len(rows))
+	}
+	typ, _ := rows[0].EvaluateAttrString(audit.AttrType)
+	sid, _ := rows[0].EvaluateAttrString(audit.AttrStreamID)
+	if typ != TypeChainBreak || sid != "s1" || !slices.Equal(breaksOf(rows[0]), []string{BreakStream}) {
+		t.Errorf("row %v", rows[0])
+	}
+	if c.State.StreamID != "s1" || c.State.NextSeq != 4 || c.State.Records != 3 {
+		t.Errorf("a line of another stream moved the cursor: %+v", c.State)
+	}
+	// The bound stream goes on.
+	a.records(1)
+	if _, checks := feed(t, c, a.lines[3:]); len(checks) != 0 || c.State.NextSeq != 5 {
+		t.Errorf("after the foreign line: checks %v, state %+v", checks, c.State)
+	}
+}
+
+// An expired gap spanning rotations resets the rotation state: the first file after it opens with
+// whatever RotationSeq the source reached, and that is not a break.
+func TestCheckGapAcrossRotation(t *testing.T) {
+	g := newGen("s1")
+	g.records(3) // 1-3
+	g.rotate(1)  // 4 closes, 5 opens
+	g.records(3) // 6-8
+	g.rotate(2)  // 9 closes, 10 opens
+	g.records(3) // 11-13
+	c := checker()
+	if _, checks := feed(t, c, g.lines[:5]); len(checks) != 0 {
+		t.Fatalf("setup: %v", checks)
+	}
+	if _, _, err := c.Header(audit.Header{StreamID: "s1", OldestSeq: 10, HeadSeq: 13, Gap: true, GapFirstSeq: 6, GapLastSeq: 9}); err != nil {
+		t.Fatal(err)
+	}
+	_, checks := feed(t, c, g.lines[9:])
+	for _, b := range checks[TypeChainBreak] {
+		d, _ := b.EvaluateAttrString(AttrDetail)
+		t.Errorf("break after an expired gap: %v %s", breaksOf(b), d)
+	}
+	if c.State.RotationSeq != 2 || c.State.NextSeq != 14 {
 		t.Errorf("state %+v", c.State)
+	}
+}
+
+// A header is checked against the read before anything in it is used; one that does not fit
+// changes nothing.
+func TestCheckHeaderValidation(t *testing.T) {
+	cases := map[string]audit.Header{
+		"no stream":            {OldestSeq: 1, HeadSeq: 5},
+		"negative head":        {StreamID: "s1", HeadSeq: -1},
+		"oldest past head":     {StreamID: "s1", OldestSeq: 50, HeadSeq: 10},
+		"head behind applied":  {StreamID: "s1", OldestSeq: 1, HeadSeq: 50},
+		"gap from elsewhere":   {StreamID: "s1", OldestSeq: 200, HeadSeq: 300, Gap: true, GapFirstSeq: 1, GapLastSeq: 199},
+		"gap past oldest":      {StreamID: "s1", OldestSeq: 150, HeadSeq: 300, Gap: true, GapFirstSeq: 100, GapLastSeq: 1<<63 - 1},
+		"gap reversed":         {StreamID: "s1", OldestSeq: 150, HeadSeq: 300, Gap: true, GapFirstSeq: 100, GapLastSeq: 99},
+		"oldest past, no gap":  {StreamID: "s1", OldestSeq: 150, HeadSeq: 300},
+		"gap with oldest past": {StreamID: "s1", OldestSeq: 400, HeadSeq: 300, Gap: true, GapFirstSeq: 100, GapLastSeq: 120},
+	}
+	for name, h := range cases {
+		c := checker()
+		c.State = State{StreamID: "s1", NextSeq: 100, PrevHash: "x", HeadSeq: 99}
+		before := c.State
+		rows, restart, err := c.Header(h)
+		if !errors.Is(err, ErrBadHeader) || rows != nil || restart || !reflect.DeepEqual(c.State, before) {
+			t.Errorf("%s: err %v, %d rows, restart %t, state %+v", name, err, len(rows), restart, c.State)
+		}
+	}
+	// A good gap, for contrast.
+	c := checker()
+	c.State = State{StreamID: "s1", NextSeq: 100, PrevHash: "x"}
+	if _, _, err := c.Header(audit.Header{StreamID: "s1", OldestSeq: 150, HeadSeq: 300, Gap: true, GapFirstSeq: 100, GapLastSeq: 149}); err != nil {
+		t.Errorf("good gap: %v", err)
+	}
+}
+
+// Lag follows the latest header: a high HeadSeq from one header does not outlive the next.
+func TestCheckHeadSeqFromLatestHeader(t *testing.T) {
+	c := checker()
+	c.State = State{StreamID: "s1", NextSeq: 11}
+	if _, _, err := c.Header(audit.Header{StreamID: "s1", OldestSeq: 1, HeadSeq: 1 << 40}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.Header(audit.Header{StreamID: "s1", OldestSeq: 1, HeadSeq: 12}); err != nil {
+		t.Fatal(err)
+	}
+	if lag := c.State.Lag(); lag != 2 {
+		t.Errorf("lag %d after a header with HeadSeq 12 at Seq 10", lag)
+	}
+}
+
+// Every check row has a key that is the same when the same event is processed again and differs
+// between two events, even two breaks at one Seq.
+func TestCheckKeys(t *testing.T) {
+	c := checker()
+	c.State = State{StreamID: "s1", NextSeq: 5}
+	start := c.State
+	key := func(rows []*classad.ClassAd) string {
+		t.Helper()
+		if len(rows) != 1 {
+			t.Fatalf("%d rows", len(rows))
+		}
+		k, _ := rows[0].EvaluateAttrString(AttrCheckKey)
+		return k
+	}
+	r1, _ := c.Line([]byte("not a classad\n"))
+	r2, _ := c.Line([]byte("not a classad either\n"))
+	r3, _ := c.Line([]byte("not a classad\n"))
+	k1, k2, k3 := key(r1), key(r2), key(r3)
+	if k1 == "" || k1 == k2 || k1 == k3 || k2 == k3 {
+		t.Errorf("keys %q %q %q", k1, k2, k3)
+	}
+	c.State = start
+	again, _ := c.Line([]byte("not a classad\n"))
+	if key(again) != k1 {
+		t.Errorf("replayed key %q, first %q", key(again), k1)
+	}
+}
+
+// The first file of a stream that opens with a discontinuity record is hash-checked at its
+// rotation.
+func TestCheckNewStreamFileHash(t *testing.T) {
+	g := newGen("s2")
+	raw := g.line(audit.TypeDiscontinuity, func(ad *classad.ClassAd) { ad.InsertAttrString(audit.AttrPrevStreamID, "s1") })
+	g.file.Write(raw)
+	g.records(3)
+	g.rotateWith(1, func(ad *classad.ClassAd) { ad.InsertAttrString(audit.AttrFileHash, strings.Repeat("0", 64)) })
+	_, checks := feed(t, checker(), g.lines)
+	if len(checks[TypeChainBreak]) != 1 || !slices.Equal(breaksOf(checks[TypeChainBreak][0]), []string{BreakFileHash}) {
+		t.Errorf("checks %v; want one file_hash break", checks)
+	}
+	g = newGen("s2")
+	raw = g.line(audit.TypeDiscontinuity, func(ad *classad.ClassAd) { ad.InsertAttrString(audit.AttrPrevStreamID, "s1") })
+	g.file.Write(raw)
+	g.records(3)
+	g.rotate(1)
+	if _, checks := feed(t, checker(), g.lines); len(checks) != 0 {
+		t.Errorf("checks on a good first file: %v", checks)
 	}
 }
 
@@ -331,7 +479,7 @@ func TestCheckRepeatedSeq(t *testing.T) {
 	g.records(3)
 	c := checker()
 	feed(t, c, g.lines)
-	rows := c.Line(g.lines[1])
+	rows, _ := c.Line(g.lines[1])
 	if len(rows) != 1 {
 		t.Fatalf("%d rows for a repeated line", len(rows))
 	}

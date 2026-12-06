@@ -16,11 +16,14 @@ const (
 	StateFollowing  = "following"   // a stream is open and every record the source reported is stored
 	StateError      = "error"       // the last attempt failed; retrying with backoff
 	StateAbsent     = "absent"      // no longer discovered; its cursor is kept for its return
+	// StateDuplicate: the stream the source's header names belongs to another source
+	// (DuplicateOf); nothing is stored from this one.
+	StateDuplicate = "duplicate"
 )
 
 // States lists every source state.
 func States() []string {
-	return []string{StateConnecting, StateCatchingUp, StateFollowing, StateError, StateAbsent}
+	return []string{StateConnecting, StateCatchingUp, StateFollowing, StateError, StateDuplicate, StateAbsent}
 }
 
 // audit_sources attributes. Source (ingest.AttrSource) is the key.
@@ -37,6 +40,7 @@ const (
 	AttrLastConnected = "LastConnected"
 	AttrUpdateTime    = "UpdateTime"
 	AttrLagRecords    = "LagRecords"
+	AttrDuplicateOf   = "DuplicateOf"
 
 	// The cursor: what auditd needs to resume the stream where it stopped and keep checking it.
 	AttrStreamID            = "StreamId"

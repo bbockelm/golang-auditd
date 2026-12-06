@@ -3,16 +3,19 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/PelicanPlatform/classad/classad"
+	"github.com/htcondor/golang-htcondor/audit"
 
 	"github.com/bbockelm/golang-auditd/ingest"
 	"github.com/bbockelm/golang-auditd/internal/dbtest"
-	"github.com/bbockelm/golang-auditd/query"
+	"github.com/bbockelm/golang-auditd/inventory"
 	"github.com/bbockelm/golang-auditd/store"
+	"github.com/bbockelm/golang-auditd/summary"
 )
 
 func TestDispatch(t *testing.T) {
@@ -33,13 +36,38 @@ func TestDispatch(t *testing.T) {
 	if err := st.WriteSources(ctx, map[string]*classad.ClassAd{"SCHEDD/ap1.example.org": row}, nil); err != nil {
 		t.Fatal(err)
 	}
-	connect := func() (query.DB, func(), error) {
-		c, closeFn, err := srv.Dial(ctx)
-		return c, closeFn, err
+	rec := classad.New()
+	rec.InsertAttrString(audit.AttrStreamID, "s")
+	rec.InsertAttr(audit.AttrSeq, 1)
+	rec.InsertAttr(audit.AttrTime, now.Add(-time.Hour).UnixNano())
+	rec.InsertAttr(ingest.AttrIngestTime, now.Add(-time.Hour).Unix())
+	rec.InsertAttrString(audit.AttrType, "auth.attempt")
+	rec.InsertAttrString(audit.AttrOutcome, "failure")
+	rec.InsertAttrString(audit.AttrError, "no matching key")
+	rec.InsertAttrString(audit.AttrPeer, "192.0.2.1:4000")
+	ingest.Derive(rec)
+	if err := st.Append(ctx, rec); err != nil {
+		t.Fatal(err)
 	}
+	r, err := summary.New(summary.Config{Store: st, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Once(ctx); err != nil {
+		t.Fatal(err)
+	}
+	inv, err := inventory.New(inventory.Config{Store: st, Collector: noAds{}, Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inv.Once(ctx); err != nil {
+		t.Fatal(err)
+	}
+	connect := func() (dbClient, func(), error) { return srv.Dial(ctx) }
+	o := options{now: now}
 
 	var out bytes.Buffer
-	if err := dispatch(ctx, "sources", nil, connect, &out, now); err != nil {
+	if err := dispatch(ctx, "sources", nil, connect, &out, o); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "SCHEDD/ap1.example.org") || !strings.Contains(out.String(), "catching_up") ||
@@ -47,26 +75,55 @@ func TestDispatch(t *testing.T) {
 		t.Errorf("sources output:\n%s", out.String())
 	}
 
-	for _, c := range [][]string{{"failed-auth"}, {"session", "nope"}, {"credential", "nope"}} {
+	for _, c := range [][]string{{"failed-auth"}, {"failed-auth", "-since", "0"}, {"session", "nope"}, {"credential", "nope"},
+		{"search", "matching", "-since", "2h"}, {"peers"}, {"identities"}, {"actors", "-mode", "summary"}, {"resumed-elsewhere"},
+		{"versions", "condor<24"}, {"coverage"}, {"changes"}, {"text-indexes"}} {
 		out.Reset()
-		if err := dispatch(ctx, c[0], c[1:], connect, &out, now); err != nil {
+		if err := dispatch(ctx, c[0], c[1:], connect, &out, o); err != nil {
 			t.Errorf("%v: %v", c, err)
 		}
 		if !strings.Contains(out.String(), "\n") {
-			t.Errorf("%v: no header: %q", c, out.String())
+			t.Errorf("%v: no output: %q", c, out.String())
 		}
+		// Every command prints JSON with -json.
+		out.Reset()
+		if err := dispatch(ctx, c[0], append(append([]string(nil), c[1:]...), "-json"), connect, &out, o); err != nil {
+			t.Errorf("%v -json: %v", c, err)
+		}
+		var v any
+		if err := json.Unmarshal(out.Bytes(), &v); err != nil {
+			t.Errorf("%v -json: %v\n%s", c, err, out.String())
+		}
+	}
+	out.Reset()
+	if err := dispatch(ctx, "search", []string{"matching", "-json"}, connect, &out, o); err != nil ||
+		!strings.Contains(out.String(), "no matching key") {
+		t.Errorf("search: %v\n%s", err, out.String())
+	}
+	out.Reset()
+	if err := dispatch(ctx, "failed-auth", []string{"-since", "0"}, connect, &out, o); err != nil ||
+		!strings.Contains(out.String(), "from summary") || !strings.Contains(out.String(), "192.0.2.1") {
+		t.Errorf("failed-auth over everything: %v\n%s", err, out.String())
 	}
 
 	refused := func(cmd string, args ...string) {
 		t.Helper()
 		called := false
-		never := func() (query.DB, func(), error) { called = true; return nil, nil, nil }
-		if err := dispatch(ctx, cmd, args, never, &out, now); err == nil || called {
+		never := func() (dbClient, func(), error) { called = true; return nil, nil, nil }
+		if err := dispatch(ctx, cmd, args, never, &out, o); err == nil || called {
 			t.Errorf("%s %v: err %v, connected %t", cmd, args, err, called)
 		}
 	}
 	refused("bogus")
 	refused("session")
+	refused("search")
 	refused("failed-auth", "-by", "host")
+	refused("peers", "-mode", "fast")
 	refused("sources", "extra")
+}
+
+type noAds struct{}
+
+func (noAds) Query(context.Context, string, string, []string) ([]*classad.ClassAd, error) {
+	return nil, nil
 }
