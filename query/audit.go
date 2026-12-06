@@ -77,7 +77,7 @@ func (q *Querier) FailedAuth(ctx context.Context, req FailedAuthRequest) (*Faile
 	case "user":
 		table = store.TableIdentDaily
 	default:
-		return nil, fmt.Errorf("by %q: want peer or user", by)
+		return nil, invalid("by %q: want peer or user", by)
 	}
 	b, _, err := q.plan(req.Window, table)
 	if err != nil {
@@ -170,7 +170,7 @@ type SessionResult struct {
 // audit_session_index.
 func (q *Querier) Session(ctx context.Context, req SessionRequest) (*SessionResult, error) {
 	if req.Ref == "" {
-		return nil, fmt.Errorf("no SessionRef")
+		return nil, invalid("no SessionRef")
 	}
 	ads, err := Session(ctx, q.DB, req.Ref)
 	if err != nil {
@@ -224,7 +224,7 @@ func credKeys(id string) []string {
 // Credential returns where a credential was used.
 func (q *Querier) Credential(ctx context.Context, req CredentialRequest) (*CredentialResult, error) {
 	if strings.TrimSpace(req.ID) == "" {
-		return nil, fmt.Errorf("no credential id")
+		return nil, invalid("no credential id")
 	}
 	b, w, err := q.plan(req.Window, store.TableCredDaily)
 	if err != nil {

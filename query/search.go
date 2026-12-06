@@ -91,7 +91,7 @@ func probeText(ctx context.Context, db DB) (bool, string) {
 // so.
 func (q *Querier) Search(ctx context.Context, req SearchRequest) (*SearchResult, error) {
 	if strings.TrimSpace(req.Query) == "" {
-		return nil, fmt.Errorf("no search query")
+		return nil, invalid("no search query")
 	}
 	field := req.Field
 	if field == "" {
@@ -99,10 +99,10 @@ func (q *Querier) Search(ctx context.Context, req SearchRequest) (*SearchResult,
 	}
 	attrs, ok := SearchFields()[field]
 	if !ok {
-		return nil, fmt.Errorf("field %q: want all, identity, credential or error", field)
+		return nil, invalid("field %q: want all, identity, credential or error", field)
 	}
 	if req.Mode == ModeSummary {
-		return nil, fmt.Errorf("search reads raw records only")
+		return nil, invalid("search reads raw records only")
 	}
 	until := req.Until
 	if until.IsZero() || until.After(q.now()) {

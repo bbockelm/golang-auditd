@@ -143,7 +143,7 @@ func (q *Querier) plan(w Window, table string) (Basis, summary.Window, error) {
 	case ModeSummary:
 		b.Source, b.Reason = SourceSummary, "asked for summaries"
 	default:
-		return b, summary.Window{}, fmt.Errorf("mode %q: want auto, raw or summary", w.Mode)
+		return b, summary.Window{}, invalid("mode %q: want auto, raw or summary", w.Mode)
 	}
 	if b.Source == SourceSummary {
 		b.Table = table
@@ -198,7 +198,7 @@ func paginate[T any](items []T, p Page) ([]T, PageInfo, error) {
 	if p.Cursor != "" {
 		n, err := strconv.Atoi(p.Cursor)
 		if err != nil || n < 0 {
-			return nil, PageInfo{}, fmt.Errorf("cursor %q is not one this query returned", p.Cursor)
+			return nil, PageInfo{}, invalid("cursor %q is not one this query returned", p.Cursor)
 		}
 		off = n
 	}
@@ -265,7 +265,7 @@ func topK(ctx context.Context, db Reader, table, constraint string, attrs []stri
 	if p.Cursor != "" {
 		below, err := strconv.ParseInt(p.Cursor, 10, 64)
 		if err != nil {
-			return nil, PageInfo{}, fmt.Errorf("cursor %q is not one this query returned", p.Cursor)
+			return nil, PageInfo{}, invalid("cursor %q is not one this query returned", p.Cursor)
 		}
 		c = fmt.Sprintf("(%s) && %s < %d", constraint, orderAttr, below)
 	}

@@ -3,7 +3,6 @@ package query
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/bbockelm/golang-auditd/store"
@@ -57,14 +56,14 @@ func (q *Querier) FailedAuthTrend(ctx context.Context, req FailedAuthTrendReques
 	case BucketDay:
 		width = summary.DayPeriod
 	default:
-		return nil, fmt.Errorf("bucket %q: want hour or day", bucket)
+		return nil, invalid("bucket %q: want hour or day", bucket)
 	}
 	switch req.Mode {
 	case "", ModeAuto, ModeSummary:
 	case ModeRaw:
-		return nil, errors.New("the trend reads the audit_hourly summary only")
+		return nil, invalid("the trend reads the audit_hourly summary only")
 	default:
-		return nil, fmt.Errorf("mode %q: want auto, raw or summary", req.Mode)
+		return nil, invalid("mode %q: want auto, raw or summary", req.Mode)
 	}
 	until := req.Until
 	if now := q.now(); until.IsZero() || until.After(now) {
