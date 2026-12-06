@@ -7,8 +7,8 @@ require (
 	github.com/PelicanPlatform/classad/collections v0.51.1-0.20261206170109-fb06d9272c90
 	github.com/PelicanPlatform/classad/db v0.51.1-0.20261206170109-fb06d9272c90
 	github.com/PelicanPlatform/classad/dbrpc v0.51.1-0.20261206170109-fb06d9272c90
-	github.com/htcondor/cedar v0.7.20
-	github.com/htcondor/golang-htcondor v0.29.2-0.20261206013224-a1ed8cc7d3c3
+	github.com/htcondor/cedar v0.7.21
+	github.com/htcondor/golang-htcondor v0.30.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 )
