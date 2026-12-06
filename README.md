@@ -22,11 +22,63 @@ A host whose records auditd has not collected keeps them only in its own journal
 
 ## Install
 
+### RPMs
+
+Each [GitHub release](https://github.com/bbockelm/golang-auditd/releases) carries two RPMs per architecture (`x86_64`, `aarch64`). Both require `condor`.
+
+| Package | Installs |
+|---|---|
+| `htcondor-auditd` | `/usr/sbin/htcondor-auditd`, `/usr/bin/htcondor-audit-query`, `/etc/condor/config.d/50-htcondor-auditd.conf` |
+| `htcondor-audit-bridge` | `/usr/sbin/htcondor-audit-bridge`, `/etc/condor/config.d/50-htcondor-audit-bridge.conf`. For access points that run the C++ schedd. |
+
+```sh
+VERSION=1.2.3   # the release, without its leading v
+dnf install https://github.com/bbockelm/golang-auditd/releases/download/v${VERSION}/htcondor-auditd-${VERSION}-1.x86_64.rpm
+dnf install https://github.com/bbockelm/golang-auditd/releases/download/v${VERSION}/htcondor-audit-bridge-${VERSION}-1.x86_64.rpm
+```
+
+Installing a package does not start anything. Its `config.d` file has the lines that add the daemon to condor_master commented out, with commented examples of its main settings; uncomment them, then `condor_reconfig`. The files are `%config(noreplace)`, so an upgrade keeps your edits.
+
+The release also has static binaries for Linux and macOS (`golang-auditd_<version>_<os>_<arch>.tar.gz`) and `SHA256SUMS.txt`.
+
+### From source
+
 ```sh
 make build        # build/htcondor-auditd, build/htcondor-audit-query, build/htcondor-audit-bridge
+make rpm          # both RPMs for linux/amd64 in dist/ (PKG_ARCH=arm64 for aarch64; needs nfpm, see .github/tools)
+make image        # the container image
 ```
 
 Install `htcondor-auditd` where condor_master can start it, for example `/usr/sbin`, and `htcondor-audit-query` on the path. Install `htcondor-audit-bridge` on access points that run the C++ schedd.
+
+### Container
+
+`ghcr.io/bbockelm/golang-auditd` is built for `linux/amd64` and `linux/arm64`. Tags: `vX.Y.Z` for each release, `latest` for the newest release that is not a pre-release, `main-<UTC timestamp>` for each commit to main (the tag to follow with image automation), and `devel` for the newest commit to main.
+
+The entrypoint is `htcondor-auditd`, run standalone as the `condor` user (uid 1000). `htcondor-audit-query` and `htcondor-audit-bridge` are on the path:
+
+```sh
+kubectl exec deploy/auditd -- htcondor-audit-query sources
+```
+
+The image holds no configuration. auditd reads it as any HTCondor daemon does:
+
+- `_CONDOR_`-prefixed environment variables, for example `_CONDOR_COLLECTOR_HOST`, `_CONDOR_AUDITD_HTCONDORDB` and `_CONDOR_AUDITD_TOKEN_FILE`. They override any configuration file.
+- A configuration file mounted at `/etc/condor/condor_config`, or wherever `CONDOR_CONFIG` points, with its `config.d` as usual. With neither, auditd uses the environment alone.
+
+`LOCAL_DIR` defaults to `/var/lib/condor`, so the daemon log and its own audit journal go to `/var/lib/condor/log`. Set `_CONDOR_AUDITD_LOG=stderr` to send the daemon log to the container's output instead. Mount secrets such as the token file read-only; a pod `fsGroup` of 1000 makes them readable.
+
+```sh
+docker run --rm \
+  -e _CONDOR_COLLECTOR_HOST=cm.example.org \
+  -e _CONDOR_AUDITD_HTCONDORDB=audit-db.example.org:9618 \
+  -e _CONDOR_AUDITD_TOKEN_FILE=/etc/condor/tokens.d/auditd \
+  -e _CONDOR_AUDITD_LOG=stderr \
+  -v /path/to/auditd.token:/etc/condor/tokens.d/auditd:ro \
+  ghcr.io/bbockelm/golang-auditd:latest
+```
+
+The CA certificates in the image are what auditd verifies TLS against.
 
 ## Configure
 
@@ -460,7 +512,6 @@ The unit tests use a real dbrpc server over an in-process catalog (`internal/dbt
 
 ## Not yet
 
-- RPM packaging and release automation.
 - auditd does not advertise itself to the collector, so its own journal is collected only when it is listed as a static source.
 - Retention after the archive exists is changed on the HTCondorDB, not by auditd.
 - Summary queries merge rows client-side: a year of `audit_identity_daily` for a large pool is read whole.
