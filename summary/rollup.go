@@ -224,7 +224,7 @@ func (r *Rollup) dirtyHours(ctx context.Context, watermark int64) ([]int64, erro
 	var rows []aggRow
 	err := r.cfg.Store.Do(ctx, func(ctx context.Context, c *dbrpc.Client) error {
 		var err error
-		rows, err = aggregateCols(ctx, c, constraint, []dbrpc.GroupCol{{Attr: audit.AttrTime, BucketWidth: int64(Hour)}}, countAll)
+		rows, err = aggregateCols(ctx, c, constraint, []dbrpc.GroupCol{{Attr: audit.AttrTime, BucketWidth: int64(HourPeriod)}}, countAll)
 		return err
 	})
 	if err != nil {
@@ -233,7 +233,7 @@ func (r *Rollup) dirtyHours(ctx context.Context, watermark int64) ([]int64, erro
 	out := make([]int64, 0, len(rows))
 	for _, row := range rows {
 		if row.v[0] > 0 {
-			out = append(out, PeriodOf(time.Unix(0, ParseInt(row.g[0])), Hour).UnixNano())
+			out = append(out, PeriodOf(time.Unix(0, ParseInt(row.g[0])), HourPeriod).UnixNano())
 		}
 	}
 	return out, nil

@@ -25,7 +25,7 @@ const (
 	TableHourly      = "audit_hourly"
 	TablePeerDaily   = "audit_peer_daily"
 	TableIdentDaily  = "audit_identity_daily"
-	TableCredDaily   = "audit_credential_daily"
+	TableCredDaily   = "audit_credential_daily" //nolint:gosec // G101: a table name
 	TableSessionIdx  = "audit_session_index"
 	TableActorDaily  = "audit_actor_daily"
 	TableRollupState = "audit_rollup_state"

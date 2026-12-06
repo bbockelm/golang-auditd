@@ -108,20 +108,22 @@ func TestPlan(t *testing.T) {
 		{Window{Since: now.Add(-time.Hour), Mode: ModeSummary}, SourceSummary},
 	}
 	for _, c := range cases {
-		b, _, err := q.plan(c.w, store.TablePeerDaily, summary.Day)
+		b, _, err := q.plan(c.w, store.TablePeerDaily)
 		if err != nil || b.Source != c.want {
 			t.Errorf("%+v: %+v %v, want %s", c.w, b, err, c.want)
 		}
-		if b.Source == SourceSummary && !b.From.IsZero() && b.From != summary.PeriodOf(b.From, summary.Day) {
+		if b.Source == SourceSummary && !b.From.IsZero() && b.From != summary.PeriodOf(b.From, summary.DayPeriod) {
 			t.Errorf("%+v: summary window not on a day: %v", c.w, b.From)
 		}
 	}
-	if _, _, err := q.plan(Window{Mode: "fast"}, store.TablePeerDaily, summary.Day); err == nil {
+	if _, _, err := q.plan(Window{Mode: "fast"}, store.TablePeerDaily); err == nil {
 		t.Error("mode fast accepted")
 	}
 }
 
 // The same question gives the same answer from raw records and from summaries.
+//
+//nolint:gocyclo // one fixture, many checks
 func TestSummaryMatchesRaw(t *testing.T) {
 	f := newQFix(t)
 	f.history()
@@ -235,6 +237,7 @@ func TestSearch(t *testing.T) {
 	}
 }
 
+//nolint:gocyclo // one fixture, many checks
 func TestInventoryQueries(t *testing.T) {
 	f := newQFix(t)
 	ctx := context.Background()

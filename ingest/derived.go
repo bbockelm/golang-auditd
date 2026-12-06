@@ -25,9 +25,9 @@ const (
 	AttrCredSubject     = "CredSubject"
 	AttrCredKeyID       = "CredKeyId"
 	AttrCredJti         = "CredJti"
-	AttrCredCertSHA256  = "CredCertSHA256"
+	AttrCredCertSHA256  = "CredCertSHA256" //nolint:gosec // G101: an attribute name
 	AttrCredCertSubject = "CredCertSubject"
-	AttrCredCertIssuer  = "CredCertIssuer"
+	AttrCredCertIssuer  = "CredCertIssuer" //nolint:gosec // G101: an attribute name
 )
 
 // CredentialAttrs are the flat credential attributes, in the order Derive writes them.

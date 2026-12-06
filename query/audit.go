@@ -79,7 +79,7 @@ func (q *Querier) FailedAuth(ctx context.Context, req FailedAuthRequest) (*Faile
 	default:
 		return nil, fmt.Errorf("by %q: want peer or user", by)
 	}
-	b, _, err := q.plan(req.Window, table, summary.Day)
+	b, _, err := q.plan(req.Window, table)
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +226,7 @@ func (q *Querier) Credential(ctx context.Context, req CredentialRequest) (*Crede
 	if strings.TrimSpace(req.ID) == "" {
 		return nil, fmt.Errorf("no credential id")
 	}
-	b, w, err := q.plan(req.Window, store.TableCredDaily, summary.Day)
+	b, w, err := q.plan(req.Window, store.TableCredDaily)
 	if err != nil {
 		return nil, err
 	}
@@ -318,7 +318,7 @@ type PeersResult struct {
 // Peers returns per peer host its records by type, outcome and reason, and the identities seen
 // from it.
 func (q *Querier) Peers(ctx context.Context, req PeersRequest) (*PeersResult, error) {
-	b, w, err := q.plan(req.Window, store.TablePeerDaily, summary.Day)
+	b, w, err := q.plan(req.Window, store.TablePeerDaily)
 	if err != nil {
 		return nil, err
 	}
@@ -386,7 +386,7 @@ type IdentitiesResult struct {
 // Identities returns per identity (User, else AuthenticatedAs) its records by type and outcome,
 // and the peers and daemons it was seen at.
 func (q *Querier) Identities(ctx context.Context, req IdentitiesRequest) (*IdentitiesResult, error) {
-	b, w, err := q.plan(req.Window, store.TableIdentDaily, summary.Day)
+	b, w, err := q.plan(req.Window, store.TableIdentDaily)
 	if err != nil {
 		return nil, err
 	}
@@ -431,7 +431,7 @@ type ActorsResult struct {
 
 // Actors returns app.* events by (Actor, OnBehalfOf, Type): outcomes, targets, first and last.
 func (q *Querier) Actors(ctx context.Context, req ActorsRequest) (*ActorsResult, error) {
-	b, w, err := q.plan(req.Window, store.TableActorDaily, summary.Day)
+	b, w, err := q.plan(req.Window, store.TableActorDaily)
 	if err != nil {
 		return nil, err
 	}
@@ -472,7 +472,7 @@ type ResumedElsewhereResult struct {
 // ResumedElsewhere returns the sessions an inbound session.resumed reached from a host other
 // than the session's creating peer.
 func (q *Querier) ResumedElsewhere(ctx context.Context, req ResumedElsewhereRequest) (*ResumedElsewhereResult, error) {
-	b, w, err := q.plan(req.Window, store.TableSessionIdx, summary.Day)
+	b, w, err := q.plan(req.Window, store.TableSessionIdx)
 	if err != nil {
 		return nil, err
 	}

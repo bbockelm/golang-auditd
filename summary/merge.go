@@ -60,7 +60,7 @@ func MergeHourly(rows []HourlyRow) []HourlyRow {
 // MergePeers joins peer rows by PeerHost.
 func MergePeers(rows []PeerRow) []PeerRow {
 	out := mergeBy(rows, func(r PeerRow) string { return r.PeerHost }, func(a *PeerRow, b PeerRow) {
-		a.Totals.add(b.Totals)
+		a.add(b.Totals)
 		a.Counts = mergeCounts(a.Counts, b.Counts)
 		a.Identities.Add(b.Identities)
 	})
@@ -73,7 +73,7 @@ func MergePeers(rows []PeerRow) []PeerRow {
 // MergeIdentities joins identity rows by Identity.
 func MergeIdentities(rows []IdentityRow) []IdentityRow {
 	out := mergeBy(rows, func(r IdentityRow) string { return r.Identity }, func(a *IdentityRow, b IdentityRow) {
-		a.Totals.add(b.Totals)
+		a.add(b.Totals)
 		a.Counts = mergeCounts(a.Counts, b.Counts)
 		a.Peers.Add(b.Peers)
 		a.Daemons.Add(b.Daemons)
@@ -87,7 +87,7 @@ func MergeIdentities(rows []IdentityRow) []IdentityRow {
 // MergeCredentials joins credential rows by CredKey.
 func MergeCredentials(rows []CredentialRow) []CredentialRow {
 	out := mergeBy(rows, func(r CredentialRow) string { return r.CredKey }, func(a *CredentialRow, b CredentialRow) {
-		a.Totals.add(b.Totals)
+		a.add(b.Totals)
 		a.Hosts.Add(b.Hosts)
 		a.Daemons.Add(b.Daemons)
 		a.Users.Add(b.Users)
@@ -116,7 +116,7 @@ func MergeSessions(rows []SessionRow) []SessionRow {
 	sorted := append([]SessionRow(nil), rows...)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Period < sorted[j].Period })
 	out := mergeBy(sorted, func(r SessionRow) string { return r.SessionRef }, func(a *SessionRow, b SessionRow) {
-		a.Totals.add(b.Totals)
+		a.add(b.Totals)
 		fill(&a.Identity, b.Identity)
 		fill(&a.CreatingPeer, b.CreatingPeer)
 		a.Peers.Add(b.Peers)
@@ -139,7 +139,7 @@ func MergeSessions(rows []SessionRow) []SessionRow {
 // MergeActors joins actor rows by (Actor, OnBehalfOf, Type).
 func MergeActors(rows []ActorRow) []ActorRow {
 	out := mergeBy(rows, actorKey, func(a *ActorRow, b ActorRow) {
-		a.Totals.add(b.Totals)
+		a.add(b.Totals)
 		a.Targets.Add(b.Targets)
 	})
 	for i := range out {

@@ -11,8 +11,8 @@ import (
 
 // Period lengths. Periods are aligned to the Unix epoch: hours, and UTC days.
 const (
-	Hour = time.Hour
-	Day  = 24 * time.Hour
+	HourPeriod = time.Hour
+	DayPeriod  = 24 * time.Hour
 )
 
 // keyedAd is one summary row and its key.
@@ -46,7 +46,7 @@ func render[T any](table string, period int64, rows []T, set func(*T, int64), ke
 // Tables are the summary tables.
 func Tables() []Table {
 	return []Table{
-		{Name: store.TableHourly, Period: Hour, rows: func(ctx context.Context, db AggDB, w Window) ([]keyedAd, error) {
+		{Name: store.TableHourly, Period: HourPeriod, rows: func(ctx context.Context, db AggDB, w Window) ([]keyedAd, error) {
 			rows, err := Hourly(ctx, db, w)
 			if err != nil {
 				return nil, err
@@ -54,7 +54,7 @@ func Tables() []Table {
 			return render(store.TableHourly, w.From.Unix(), rows, func(r *HourlyRow, p int64) { r.Period = p },
 				func(r HourlyRow) []string { return []string{r.Type, r.Outcome, r.Reason, r.Subsys, r.Host} })
 		}},
-		{Name: store.TablePeerDaily, Period: Day, rows: func(ctx context.Context, db AggDB, w Window) ([]keyedAd, error) {
+		{Name: store.TablePeerDaily, Period: DayPeriod, rows: func(ctx context.Context, db AggDB, w Window) ([]keyedAd, error) {
 			rows, err := Peers(ctx, db, w)
 			if err != nil {
 				return nil, err
@@ -62,7 +62,7 @@ func Tables() []Table {
 			return render(store.TablePeerDaily, w.From.Unix(), rows, func(r *PeerRow, p int64) { r.Period = p },
 				func(r PeerRow) []string { return []string{r.PeerHost} })
 		}},
-		{Name: store.TableIdentDaily, Period: Day, rows: func(ctx context.Context, db AggDB, w Window) ([]keyedAd, error) {
+		{Name: store.TableIdentDaily, Period: DayPeriod, rows: func(ctx context.Context, db AggDB, w Window) ([]keyedAd, error) {
 			rows, err := Identities(ctx, db, w)
 			if err != nil {
 				return nil, err
@@ -70,7 +70,7 @@ func Tables() []Table {
 			return render(store.TableIdentDaily, w.From.Unix(), rows, func(r *IdentityRow, p int64) { r.Period = p },
 				func(r IdentityRow) []string { return []string{r.Identity} })
 		}},
-		{Name: store.TableCredDaily, Period: Day, rows: func(ctx context.Context, db AggDB, w Window) ([]keyedAd, error) {
+		{Name: store.TableCredDaily, Period: DayPeriod, rows: func(ctx context.Context, db AggDB, w Window) ([]keyedAd, error) {
 			rows, err := Credentials(ctx, db, w, "")
 			if err != nil {
 				return nil, err
@@ -78,7 +78,7 @@ func Tables() []Table {
 			return render(store.TableCredDaily, w.From.Unix(), rows, func(r *CredentialRow, p int64) { r.Period = p },
 				func(r CredentialRow) []string { return []string{r.CredKey} })
 		}},
-		{Name: store.TableSessionIdx, Period: Day, rows: func(ctx context.Context, db AggDB, w Window) ([]keyedAd, error) {
+		{Name: store.TableSessionIdx, Period: DayPeriod, rows: func(ctx context.Context, db AggDB, w Window) ([]keyedAd, error) {
 			rows, err := Sessions(ctx, db, w, "")
 			if err != nil {
 				return nil, err
@@ -86,7 +86,7 @@ func Tables() []Table {
 			return render(store.TableSessionIdx, w.From.Unix(), rows, func(r *SessionRow, p int64) { r.Period = p },
 				func(r SessionRow) []string { return []string{r.SessionRef} })
 		}},
-		{Name: store.TableActorDaily, Period: Day, rows: func(ctx context.Context, db AggDB, w Window) ([]keyedAd, error) {
+		{Name: store.TableActorDaily, Period: DayPeriod, rows: func(ctx context.Context, db AggDB, w Window) ([]keyedAd, error) {
 			rows, err := Actors(ctx, db, w)
 			if err != nil {
 				return nil, err

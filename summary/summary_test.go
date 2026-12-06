@@ -166,6 +166,7 @@ func standard() []ev {
 	}
 }
 
+//nolint:gocyclo // one fixture, many checks
 func TestRollup(t *testing.T) {
 	f := newFixture(t)
 	f.add(standard()...)

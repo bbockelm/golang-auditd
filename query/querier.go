@@ -118,8 +118,8 @@ func (q *Querier) rawWindow() time.Duration {
 	return DefaultRawWindow
 }
 
-// plan decides how to answer w from table (a summary table with period p).
-func (q *Querier) plan(w Window, table string, p time.Duration) (Basis, summary.Window, error) {
+// plan decides how to answer w from table (a daily summary table).
+func (q *Querier) plan(w Window, table string) (Basis, summary.Window, error) {
 	now := q.now()
 	until := w.Until
 	if until.IsZero() || until.After(now) {
@@ -148,7 +148,7 @@ func (q *Querier) plan(w Window, table string, p time.Duration) (Basis, summary.
 	if b.Source == SourceSummary {
 		b.Table = table
 		if !b.From.IsZero() {
-			b.From = summary.PeriodOf(b.From, p)
+			b.From = summary.PeriodOf(b.From, summary.DayPeriod)
 		}
 	} else {
 		b.Table = store.TableAudit
@@ -314,13 +314,14 @@ func topK(ctx context.Context, db Reader, table, constraint string, attrs []stri
 		if err != nil {
 			return nil, PageInfo{}, err
 		}
-		page := ads[:0:0]
+		page := make([]*classad.ClassAd, 0, limit+len(tiedAds))
 		for _, ad := range ads[:limit] {
 			if v, _ := ad.EvaluateAttrInt(orderAttr); v != last {
 				page = append(page, ad)
 			}
 		}
-		ads = append(page, tiedAds...)
+		page = append(page, tiedAds...)
+		ads = page
 	} else {
 		ads = ads[:limit]
 	}

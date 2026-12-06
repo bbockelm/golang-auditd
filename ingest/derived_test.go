@@ -19,7 +19,7 @@ func TestDerive(t *testing.T) {
 	}{
 		{"token", `[Peer = "<192.0.2.7:4100?addrs=192.0.2.7-4100>"; SessionPeer = "192.0.2.8:9618"; AuthenticatedAs = "alice@pool";
 			Credential = [Jti = "j-1"; Issuer = "https://issuer"; KeyId = "k1"; Subject = "alice"]]`,
-			map[string]string{AttrPeerHost: "192.0.2.7", AttrSessionPeerHost: "192.0.2.8", AttrIdentity: "alice@pool",
+			map[string]string{AttrPeerHost: "192.0.2.7", AttrSessionPeerHost: "192.0.2.8", AttrIdentity: "alice@pool", //nolint:gosec // G101: test values
 				AttrCredKey: "jti:j-1", AttrCredIssuer: "https://issuer", AttrCredSubject: "alice", AttrCredKeyID: "k1"}},
 		{"certificate", `[Peer = "[2001:DB8::1]:5000"; User = "bob@pool"; AuthenticatedAs = "x509";
 			Credential = [CertSHA256 = "AB:CD:EF"; CertSubject = "/CN=bob"]]`,
