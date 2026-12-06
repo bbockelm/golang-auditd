@@ -92,6 +92,7 @@ Standalone, it reads `CONDOR_CONFIG` and listens for commands on `-listen` (defa
 | `AUDITD_SOURCE_<NAME>_SUBSYS` | | `Subsys` written on its records. |
 | `AUDITD_SOURCE_<NAME>_DAEMON_NAME` | `<NAME>` | `DaemonName` written on its records. |
 | `AUDITD_TOKEN_FILE` | | A token file; when set, the only token offered to sources over `AUDIT_READ`. Other methods follow `SEC_CLIENT_*` as usual. |
+| `AUDITD_SOURCES_REVERSE_DNS` | `true` | A discovered ad whose address is an IP address is followed only if its `Machine` resolves to that address and the address resolves back to its `Machine`. `false` checks the forward lookup alone. Daemons behind NAT or CCB often advertise private addresses with no reverse DNS: list those statically, or set this to `false`. |
 | `AUDITD_DISCOVER_INTERVAL` | `60` | Seconds between collector queries. |
 | `AUDITD_STATE_INTERVAL` | `5` | Seconds between writes of `audit_sources` (cursors and status). |
 | `AUDITD_STATUS_INTERVAL` | `300` | Seconds between status lines in the log. |
@@ -107,9 +108,15 @@ auditd is a daemon built on golang-htcondor's `daemon` package, so the usual per
 
 ## Sources
 
-- **Discovered.** Every daemon ad matching the constraint that carries `AuditStreamId`. The ad's `MyAddress` must be its `Machine`, by name or by what the name resolves to, or the ad is skipped (`auditd_rejected_sources_total{reason="host_mismatch"}`). Several ads publishing one stream (a startd's slots) are followed once. A discovered source named `<Subsys>/<Name>` that leaves the collector is stopped and marked `absent`. Its cursor is kept, so it resumes if it returns.
-- **Static.** From `AUDITD_SOURCES`. Their identity is what the configuration says.
-- **Once per daemon.** A daemon that is both listed and discovered is followed once, as the static source. They match by address (host, port and shared-port socket, whatever other parameters each address carries) or by the stream the static source serves. Discovered sources start only once every static source has had its first answer, so its stream is known.
+- **Discovered.** Every daemon ad matching the constraint that carries `AuditStreamId`, followed as `<Subsys>/<Name>`. An ad is followed only when:
+  - its `Name` is on its `Machine` (the part after the last `@`, or the whole name, equals `Machine`, ignoring case), or it is rejected as `name_mismatch`;
+  - its `MyAddress` is on its `Machine`: by name, or (for an IP address) by forward and reverse DNS (see `AUDITD_SOURCES_REVERSE_DNS`), or it is rejected as `host_mismatch`;
+  - no other ad gives the same source name from another address, and no ad with another `Machine` gives the same address. Otherwise all of them are rejected as `ambiguous`.
+
+  The ads of one daemon (a startd's slots share an address and `Machine`) are followed once, under the lowest name. Ads are combined before any DNS lookup, and each lookup and the collector query have a timeout. Discovery runs apart from the loop that writes `audit_sources`. A discovered source that leaves the collector is stopped and marked `absent`. Its cursor is kept, so it resumes if it returns.
+- **Static.** From `AUDITD_SOURCES`, followed from the start without waiting for the collector. Their identity is what the configuration says; they skip the checks above. Two names that differ only in case are refused.
+- **One address, one source.** A discovered ad at a static source's address (host, port and shared-port socket, whatever other parameters each address carries) is that source, and is not followed again.
+- **One stream, one source.** A stream belongs to one source: the first whose `AUDIT_READ` header names it, or, after a restart, the one whose cursor names it. Any other source whose header names that stream stores nothing, and shows as `duplicate` in `audit_sources`, with the owner in `DuplicateOf`; it tries again with backoff, and takes the stream over if its owner stops being followed. Lines carrying a `StreamId` other than the one their read's header named are never stored as records.
 
 ## Tables
 
@@ -122,24 +129,29 @@ auditd is a daemon built on golang-htcondor's `daemon` package, so the usual per
 | `Source` | The source's `audit_sources` key. |
 | `IngestTime` | When the row was stored, Unix seconds. Retention is measured against it. |
 
-A record is identified by (`StreamId`, `Seq`). auditd adds rows of its own, identified by (`StreamId`, `Seq`, `Type`):
+A record is identified by (`Source`, `StreamId`, `Seq`). auditd adds rows of its own, each identified by (`Source`, `StreamId`, `CheckKey`): two different events never share a key, and the same event processed again has the same one.
 
 | `Type` | Written when | Attributes |
 |---|---|---|
 | `audit.chain_break` | A record fails a check | `Breaks` (the kinds below), `Detail`, `RecordSeq`, `RecordType`, `LineHash` |
 | `audit.gap` | Records cannot be read | `FirstSeq`, `LastSeq`, `Reason` = `expired` (the source no longer holds them) or `write_error` (the source lost them, and said so) |
 | `audit.stream_changed` | The source started a new stream | `PrevStreamId`, `RecordSeq` (the last `Seq` applied of the old one) |
+| `audit.unstorable` | The HTCondorDB refused a record three times | In the record's place: its `Seq`, `LineHash`, `RecordType`, and the refusal in `Error`. A check row the HTCondorDB refuses is stored the same way, keeping its `Type` and `CheckKey`, with `Unstorable = true`. |
 
 **`audit_sources`** (mutable, keyed by `Source`). One row per source:
 
 - identity: `Address`, `Host`, `Subsys`, `DaemonName`, `Static`;
-- status: `State` (`connecting`, `catching_up`, `following`, `error`, `absent`), `Connected`, `LagRecords`, `LastError`, `LastErrorTime`, `LastConnected`, `UpdateTime`;
+- status: `State` (`connecting`, `catching_up`, `following`, `error`, `duplicate`, `absent`), `DuplicateOf`, `Connected`, `LagRecords`, `LastError`, `LastErrorTime`, `LastConnected`, `UpdateTime`;
 - the cursor: `StreamId`, `AppliedSeq`, `LastLineHash` (the next record's expected `PrevHash`), `RotationSeq`, `RotationExpectStart`, `FileFirstSeq`, `FileHashState` (the open file's hash so far), `HeadSeq`, `OldestSeq`, `LastRecordTime`;
 - counts: `Records`, `Gaps`, `GapRecords`, `ChainBreaks`, `StreamChanges`.
 
 ### Delivery
 
-auditd stores each record before it advances the cursor; the HTCondorDB makes each append durable before it answers. The cursor row is written every `AUDITD_STATE_INTERVAL` and at shutdown. After a restart, auditd reads the cursors back and resumes each source. Rows past the last cursor written are already in the archive, and are skipped by (`StreamId`, `Seq`, `Type`), so nothing is stored twice. A lost cursor row replays the source's whole journal, and the archive skips what it holds.
+auditd stores each record before it advances the cursor; the HTCondorDB makes each append durable before it answers. The cursor row is written every `AUDITD_STATE_INTERVAL` and at shutdown. After a restart, auditd reads the cursors back, moves each up to the last record the archive holds of that source's stream, and resumes from there, so nothing is stored or checked twice. A lost cursor row replays the source's whole journal, and the archive skips what it holds.
+
+A request the HTCondorDB refuses, or one that times out, fails only that source's read, which is retried with backoff; the shared connection is dialed again only when it fails, or after three calls in a row time out. A record refused three times is stored as an `audit.unstorable` row, so the source can go on.
+
+A read that delivers neither records nor a keepalive for 90 seconds (three of the source's keepalive intervals) is ended and opened again. Every read that ends without progress, a stream change included, waits a backoff that doubles up to 30 seconds.
 
 auditd assumes it is the archive's only writer. Run one auditd per HTCondorDB.
 
@@ -160,9 +172,13 @@ These are expected, and are not breaks:
 - an `audit.discontinuity` record with `Found = "write_error"` whose `LostFirstSeq`-`LostLastSeq` is exactly the missing range: an `audit.gap` row with `Reason = "write_error"`;
 - the source started a new stream: an `audit.stream_changed` row, and the cursor moves to `Seq` 1 of the new stream.
 
+After an expired gap, the next file's `RotationSeq` starts the rotation checks afresh.
+
+A header whose fields do not fit together, or do not fit the read (a `Gap` that does not start at the requested `Seq` or does not end just before `OldestSeq`, `OldestSeq` past `HeadSeq`+1 or past the requested `Seq` with no gap, `HeadSeq` behind the records already applied), is refused: nothing is stored, and the source is read again after a backoff.
+
 ## Lag, metrics and the log
 
-Lag is counted in records: the newest `Seq` the source has reported (the read's header, its collector ad's `AuditSeqHead`, or the newest record received) minus the applied `Seq`.
+Lag is counted in records: the newest `Seq` the source has reported minus the applied `Seq`. While a read is open, that is the latest header's `HeadSeq` or the newest record received; each header replaces the last. Between reads, the collector ad's `AuditSeqHead` counts too.
 
 | Metric | |
 |---|---|
@@ -172,9 +188,10 @@ Lag is counted in records: the newest `Seq` the source has reported (the read's 
 | `auditd_gaps_total{source}`, `auditd_gap_records_total{source}` | Gaps, and the records in them. |
 | `auditd_stream_changes_total{source}` | New streams. |
 | `auditd_connected{source}` | 1 while a read is open. |
-| `auditd_sources{state}` | Sources by state. |
-| `auditd_rejected_sources_total{reason}` | Collector ads not followed (`host_mismatch`, `no_address`), per discovery pass. |
-| `auditd_duplicate_sources` | Sources in the last discovery pass that reach a daemon already followed. |
+| `auditd_sources{state}` | Sources by state, `duplicate` included. |
+| `auditd_rejected_sources_total{reason}` | Collector ads not followed (`host_mismatch`, `name_mismatch`, `ambiguous`, `no_address`), per discovery pass. |
+| `auditd_duplicate_sources` | Discovered sources in the last discovery pass at a static source's address. |
+| `auditd_unstorable_total{source}` | Rows the HTCondorDB refused, stored as stand-ins. |
 
 Every `AUDITD_STATUS_INTERVAL`, and at shutdown, the log gets a line such as:
 
