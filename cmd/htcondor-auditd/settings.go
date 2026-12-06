@@ -13,7 +13,9 @@ import (
 
 	"github.com/bbockelm/golang-auditd/collect"
 	"github.com/bbockelm/golang-auditd/internal/hostcheck"
+	"github.com/bbockelm/golang-auditd/inventory"
 	"github.com/bbockelm/golang-auditd/store"
+	"github.com/bbockelm/golang-auditd/summary"
 )
 
 // settings is auditd's resolved configuration.
@@ -28,7 +30,19 @@ type settings struct {
 	stateInterval    time.Duration
 	statusInterval   time.Duration
 	archive          store.ArchiveOptions
+
+	rollupInterval time.Duration
+	summaryMaxAge  map[string]time.Duration // per summary table; absent is no cap
+	// inventoryConstraint is "" with inventory off (no collector, or the constraint is false).
+	inventoryOn         bool
+	inventoryConstraint string
+	inventoryInterval   time.Duration
+	inventoryMaxAge     time.Duration // inventory_changes retention; 0 is none
 }
+
+// DefaultSummaryMaxAge is the summary tables' retention when AUDITD_SUMMARY_MAX_AGE is unset: two
+// years, or twice the raw archive's, whichever is longer.
+const DefaultSummaryMaxAge = 730 * 24 * time.Hour
 
 func get(cfg *config.Config, key string) string {
 	v, _ := cfg.Get(key)
@@ -120,6 +134,7 @@ func resolveSettings(cfg *config.Config) (s settings, bad []string, err error) {
 			bad = append(bad, "AUDITD_MAX_AGE="+v)
 		}
 	}
+	bad = append(bad, s.resolveInsights(cfg)...)
 	if v := get(cfg, "AUDITD_MAX_BYTES"); v != "" {
 		if n, ok := parseBytes(v); ok && n >= 0 {
 			s.archive.MaxBytes = n
@@ -130,11 +145,62 @@ func resolveSettings(cfg *config.Config) (s settings, bad []string, err error) {
 	return s, bad, nil
 }
 
+// resolveInsights reads the summary and inventory settings. It returns the settings whose values
+// could not be parsed.
+func (s *settings) resolveInsights(cfg *config.Config) (bad []string) {
+	dur := func(key string, def time.Duration) time.Duration {
+		v := get(cfg, key)
+		if v == "" {
+			return def
+		}
+		secs, ok := parseSeconds(v)
+		if !ok || secs <= 0 {
+			bad = append(bad, key+"="+v)
+			return def
+		}
+		return time.Duration(secs * float64(time.Second))
+	}
+	age := func(key string, def time.Duration) time.Duration {
+		v := get(cfg, key)
+		if v == "" {
+			return def
+		}
+		secs, ok := parseSeconds(v)
+		if !ok || secs < 0 {
+			bad = append(bad, key+"="+v)
+			return def
+		}
+		return time.Duration(secs * float64(time.Second))
+	}
+	s.rollupInterval = dur("AUDITD_ROLLUP_INTERVAL", summary.DefaultInterval)
+	def := max(DefaultSummaryMaxAge, 2*time.Duration(s.archive.MaxAge*float64(time.Second)))
+	all := age("AUDITD_SUMMARY_MAX_AGE", def)
+	s.summaryMaxAge = map[string]time.Duration{}
+	for _, table := range store.SummaryTables() {
+		if a := age("AUDITD_"+strings.ToUpper(table)+"_MAX_AGE", all); a > 0 {
+			s.summaryMaxAge[table] = a
+		}
+	}
+	s.inventoryInterval = dur("AUDITD_INVENTORY_INTERVAL", inventory.DefaultInterval)
+	s.inventoryMaxAge = age("AUDITD_INVENTORY_MAX_AGE", all)
+	ic := get(cfg, "AUDITD_INVENTORY_CONSTRAINT")
+	s.inventoryOn = s.pool != "" && !strings.EqualFold(ic, "false")
+	if s.inventoryOn {
+		s.inventoryConstraint = ic
+	}
+	return bad
+}
+
 // signature changes whenever a setting that needs the collector restarted changes.
 func (s settings) signature() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s|%s|%s|%s|%t|%v|%v|%v|%v|", s.db, s.pool, s.constraint, s.tokenFile, s.reverseDNS,
-		s.discoverInterval, s.stateInterval, s.statusInterval, s.archive)
+	fmt.Fprintf(&b, "%s|%s|%s|%s|%t|%v|%v|%v|%v|%v|%t|%s|%v|", s.db, s.pool, s.constraint, s.tokenFile, s.reverseDNS,
+		s.discoverInterval, s.stateInterval, s.statusInterval, s.archive, s.rollupInterval, s.inventoryOn,
+		s.inventoryConstraint, s.inventoryInterval)
+	fmt.Fprintf(&b, "%v|", s.inventoryMaxAge)
+	for _, t := range store.SummaryTables() {
+		fmt.Fprintf(&b, "%s=%v;", t, s.summaryMaxAge[t])
+	}
 	for _, src := range s.static {
 		fmt.Fprintf(&b, "%s=%s,%s,%s,%s;", src.Name, src.Address, src.Host, src.Subsys, src.DaemonName)
 	}

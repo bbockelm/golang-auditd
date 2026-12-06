@@ -101,3 +101,40 @@ func TestParseUnits(t *testing.T) {
 		}
 	}
 }
+
+func TestSummaryAndInventorySettings(t *testing.T) {
+	s, bad, err := resolveSettings(cfgOf(t, `
+COLLECTOR_HOST = cm.example.org
+AUDITD_MAX_AGE = 400d
+AUDITD_ROLLUP_INTERVAL = 2m
+AUDITD_AUDIT_HOURLY_MAX_AGE = 90d
+AUDITD_INVENTORY_INTERVAL = 5m
+AUDITD_INVENTORY_CONSTRAINT = Machine != "test"
+`))
+	if err != nil || len(bad) != 0 {
+		t.Fatal(err, bad)
+	}
+	day := 24 * time.Hour
+	if s.rollupInterval != 2*time.Minute || s.summaryMaxAge["audit_hourly"] != 90*day ||
+		s.summaryMaxAge["audit_peer_daily"] != 800*day || s.inventoryMaxAge != 800*day {
+		t.Errorf("summary settings %v %v %v", s.rollupInterval, s.summaryMaxAge, s.inventoryMaxAge)
+	}
+	if !s.inventoryOn || s.inventoryInterval != 5*time.Minute || s.inventoryConstraint != `Machine != "test"` {
+		t.Errorf("inventory settings %t %v %q", s.inventoryOn, s.inventoryInterval, s.inventoryConstraint)
+	}
+
+	s, _, err = resolveSettings(cfgOf(t, "AUDITD_SOURCES = a\nAUDITD_SOURCE_A_ADDRESS = a:9618\nAUDITD_SUMMARY_MAX_AGE = 0\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.inventoryOn || len(s.summaryMaxAge) != 0 || s.summaryMaxAge["audit_hourly"] != 0 {
+		t.Errorf("no collector, no cap: %t %v", s.inventoryOn, s.summaryMaxAge)
+	}
+	s, _, _ = resolveSettings(cfgOf(t, "COLLECTOR_HOST = cm\nAUDITD_INVENTORY_CONSTRAINT = false\n"))
+	if s.inventoryOn {
+		t.Error("AUDITD_INVENTORY_CONSTRAINT = false left the inventory on")
+	}
+	if s.summaryMaxAge["audit_actor_daily"] != DefaultSummaryMaxAge {
+		t.Errorf("default summary age %v", s.summaryMaxAge["audit_actor_daily"])
+	}
+}
