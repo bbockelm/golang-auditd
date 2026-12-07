@@ -344,3 +344,71 @@ func TestInventoryQueries(t *testing.T) {
 		t.Errorf("quoted daemon filter: %v", err)
 	}
 }
+
+func TestFailedAuthTrend(t *testing.T) {
+	f := newQFix(t)
+	f.history()
+	now := qday.Add(10 * 24 * time.Hour)
+	f.rollup(now)
+	q := &Querier{DB: f.c, Now: func() time.Time { return now }}
+	ctx := context.Background()
+
+	day, err := q.FailedAuthTrend(ctx, FailedAuthTrendRequest{Window: Window{Since: qday}, Bucket: BucketDay})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if day.Basis.Source != SourceSummary || day.Basis.Table != store.TableHourly || len(day.Points) != 10 {
+		t.Fatalf("daily trend %+v", day)
+	}
+	for i, p := range day.Points {
+		auth := int64(0)
+		if i == 9 {
+			auth = 1 // the failed auth.attempt
+		}
+		if !p.Start.Equal(qday.Add(time.Duration(i)*24*time.Hour)) || p.Handshake != 1 || p.Authz != 1 || p.Auth != auth || p.Total != 2+auth {
+			t.Errorf("day %d: %+v", i, p)
+		}
+	}
+	hour, err := q.FailedAuthTrend(ctx, FailedAuthTrendRequest{Window: Window{Since: qday, Until: qday.Add(24 * time.Hour)}})
+	if err != nil || hour.Bucket != BucketHour || len(hour.Points) != 24 || hour.Points[1].Total != 2 || hour.Points[0].Total != 0 {
+		t.Errorf("hourly trend %+v %v", hour, err)
+	}
+	// No start: from the first failure held.
+	all, err := q.FailedAuthTrend(ctx, FailedAuthTrendRequest{Bucket: BucketDay})
+	if err != nil || len(all.Points) != 10 || !all.Points[0].Start.Equal(qday) {
+		t.Errorf("whole trend %+v %v", all, err)
+	}
+	if _, err := q.FailedAuthTrend(ctx, FailedAuthTrendRequest{Window: Window{Mode: ModeRaw}}); err == nil {
+		t.Error("raw trend: want an error")
+	}
+	if _, err := q.FailedAuthTrend(ctx, FailedAuthTrendRequest{Bucket: "week"}); err == nil {
+		t.Error("bucket week: want an error")
+	}
+}
+
+func TestTextIndexesThroughReader(t *testing.T) {
+	srv := dbtest.Start(t)
+	conn := store.NewConn(srv.Dial, 0)
+	t.Cleanup(conn.Close)
+	if err := store.New(conn, store.ArchiveOptions{}).EnsureTables(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	q := &Querier{DB: store.Reader{Conn: conn}}
+	res, err := q.TextIndexes(context.Background(), TextIndexesRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Basis.Table != store.TableAudit || res.Present == nil || res.Missing == nil {
+		t.Errorf("text indexes %+v", res)
+	}
+	if len(res.Present)+len(res.Missing) == 0 {
+		t.Error("no text indexes reported present or missing")
+	}
+	// A reader without table diagnostics says so.
+	if _, err := (&Querier{DB: readerOnly{q.DB}}).TextIndexes(context.Background(), TextIndexesRequest{}); err == nil {
+		t.Error("a reader without diagnostics: want an error")
+	}
+}
+
+// readerOnly has a Reader's methods and no others.
+type readerOnly struct{ Reader }

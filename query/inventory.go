@@ -63,7 +63,7 @@ type VersionsResult struct {
 func (q *Querier) Versions(ctx context.Context, req VersionsRequest) (*VersionsResult, error) {
 	f, err := inventory.ParseFilter(req.Filter)
 	if err != nil {
-		return nil, err
+		return nil, &RequestError{Err: err}
 	}
 	all, err := q.daemons(ctx)
 	if err != nil {
@@ -212,7 +212,7 @@ func (q *Querier) Changes(ctx context.Context, req ChangesRequest) (*ChangesResu
 	case inventory.KindAppear, inventory.KindDisappear, inventory.KindVersion, inventory.KindOS:
 		parts = append(parts, "Kind == "+store.StringLit(req.Kind))
 	default:
-		return nil, fmt.Errorf("kind %q: want appear, disappear, version or os", req.Kind)
+		return nil, invalid("kind %q: want appear, disappear, version or os", req.Kind)
 	}
 	if req.Daemon != "" {
 		parts = append(parts, fmt.Sprintf(`regexp(%s, Key, "i")`, store.StringLit(regexpQuote(req.Daemon))))

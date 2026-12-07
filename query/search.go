@@ -91,7 +91,7 @@ func probeText(ctx context.Context, db DB) (bool, string) {
 // so.
 func (q *Querier) Search(ctx context.Context, req SearchRequest) (*SearchResult, error) {
 	if strings.TrimSpace(req.Query) == "" {
-		return nil, fmt.Errorf("no search query")
+		return nil, invalid("no search query")
 	}
 	field := req.Field
 	if field == "" {
@@ -99,10 +99,10 @@ func (q *Querier) Search(ctx context.Context, req SearchRequest) (*SearchResult,
 	}
 	attrs, ok := SearchFields()[field]
 	if !ok {
-		return nil, fmt.Errorf("field %q: want all, identity, credential or error", field)
+		return nil, invalid("field %q: want all, identity, credential or error", field)
 	}
 	if req.Mode == ModeSummary {
-		return nil, fmt.Errorf("search reads raw records only")
+		return nil, invalid("search reads raw records only")
 	}
 	until := req.Until
 	if until.IsZero() || until.After(q.now()) {
@@ -131,6 +131,7 @@ func (q *Querier) Search(ctx context.Context, req SearchRequest) (*SearchResult,
 
 // TextIndexesResult is the audit archive's text indexes.
 type TextIndexesResult struct {
+	Basis   Basis      `json:"basis"`
 	Present [][]string `json:"present"`
 	Missing [][]string `json:"missing"`
 	Added   bool       `json:"added,omitempty"`
@@ -143,7 +144,8 @@ func TextIndexes(ctx context.Context, db store.TextIndexDB, add bool) (*TextInde
 	if err != nil {
 		return nil, err
 	}
-	res := &TextIndexesResult{Present: st.Present, Missing: st.Missing}
+	res := &TextIndexesResult{Basis: Basis{Source: SourceTable, Table: store.TableAudit, Reason: "the archive's diagnostics"},
+		Present: st.Present, Missing: st.Missing}
 	if add && len(st.Missing) > 0 {
 		if err := store.AddTextIndexes(ctx, db, st.Missing); err != nil {
 			return res, err

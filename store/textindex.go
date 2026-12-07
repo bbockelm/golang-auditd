@@ -76,15 +76,20 @@ type TextIndexStatus struct {
 	Present [][]string
 }
 
+// TextIndexReader is the part of *dbrpc.Client that reads text indexes.
+type TextIndexReader interface {
+	DiagnosticsBasicTable(ctx context.Context, table string) (*dbrpc.Diagnostics, error)
+}
+
 // TextIndexDB is the part of *dbrpc.Client that reads and adds text indexes.
 type TextIndexDB interface {
-	DiagnosticsBasicTable(ctx context.Context, table string) (*dbrpc.Diagnostics, error)
+	TextIndexReader
 	AdminTable(ctx context.Context, table, action string, args ...string) (string, error)
 }
 
 // CheckTextIndexes reads the audit archive's text indexes. A server that predates text indexes
 // reports none.
-func CheckTextIndexes(ctx context.Context, db TextIndexDB) (TextIndexStatus, error) {
+func CheckTextIndexes(ctx context.Context, db TextIndexReader) (TextIndexStatus, error) {
 	var st TextIndexStatus
 	d, err := db.DiagnosticsBasicTable(ctx, TableAudit)
 	if err != nil {

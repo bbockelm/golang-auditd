@@ -44,3 +44,48 @@ jobs:
 
     - name: Test
       run: go test -race -count=1 ./...
+
+  # The web interface: typecheck, component tests and the static export, then htcondor-auditd built
+  # with the export embedded (-tags embed_frontend). The job above builds and tests without node:
+  # without the tag, auditd serves a placeholder page and the API and MCP work as usual.
+  frontend:
+    name: Web interface
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web/frontend
+    steps:
+    - name: Check out code
+      uses: actions/checkout@v4
+
+    - name: Set up Node
+      uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+        cache-dependency-path: web/frontend/package-lock.json
+
+    - name: Install
+      run: npm ci
+
+    - name: Typecheck
+      run: npm run typecheck
+
+    - name: Component tests
+      run: npm test
+
+    - name: Static export
+      run: npm run build
+
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version-file: go.mod
+        check-latest: true
+
+    - name: Build htcondor-auditd with the export embedded
+      working-directory: .
+      run: |
+        cp -R web/frontend/out/. web/ui/dist/
+        go build -tags embed_frontend -o build/htcondor-auditd ./cmd/htcondor-auditd
+        go test -tags embed_frontend -count=1 ./web/ui/

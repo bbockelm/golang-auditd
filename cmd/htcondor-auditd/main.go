@@ -2,7 +2,8 @@
 // HTCondorDB. It follows each daemon's journal over AUDIT_READ, checks the hash chain as it goes,
 // and stores every record in the HTCondorDB's audit archive, with one audit_sources row per
 // daemon holding its cursor and status. It runs under condor_master as subsystem AUDITD, or
-// standalone.
+// standalone. With AUDITD_HTTP_ADDRESS set it also serves a web interface, a JSON API and an MCP
+// endpoint over what it collected.
 //
 //	htcondor-auditd [-listen ADDR] [-local-name NAME]
 package main
@@ -103,6 +104,14 @@ func run() error {
 		stopMetrics := serveMetrics(addr, metrics, log)
 		defer stopMetrics()
 	}
+
+	// The web interface, API and MCP, when AUDITD_HTTP_ADDRESS is set. They read the HTCondorDB
+	// through query.Querier only, on a connection of their own, with per-request deadlines.
+	stopWeb, err := startWeb(ctx, cfg, mgr.cfg.Load, d.Audit(), log)
+	if err != nil {
+		return err
+	}
+	defer stopWeb()
 
 	log.Info("htcondor-auditd ready", "command_address", ln.Addr().String())
 	return d.Serve(ctx, ln, az.Serve(srv, log))

@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -175,3 +176,27 @@ func TestSources(t *testing.T) {
 		t.Errorf("State %q", s)
 	}
 }
+
+func TestRequestErrors(t *testing.T) {
+	q := &Querier{}
+	ctx := context.Background()
+	for name, err := range map[string]error{
+		"mode":     second(q.Peers(ctx, PeersRequest{Window: Window{Mode: "fast"}})),
+		"by":       second(q.FailedAuth(ctx, FailedAuthRequest{By: "host"})),
+		"session":  second(q.Session(ctx, SessionRequest{})),
+		"field":    second(q.Search(ctx, SearchRequest{Query: "x", Field: "body"})),
+		"kind":     second(q.Changes(ctx, ChangesRequest{Kind: "moved"})),
+		"filter":   second(q.Versions(ctx, VersionsRequest{Filter: "condor<"})),
+		"bucket":   second(q.FailedAuthTrend(ctx, FailedAuthTrendRequest{Bucket: "week"})),
+		"trendraw": second(q.FailedAuthTrend(ctx, FailedAuthTrendRequest{Window: Window{Mode: ModeRaw}})),
+	} {
+		if !IsRequestError(err) {
+			t.Errorf("%s: %v is not a request error", name, err)
+		}
+	}
+	if IsRequestError(errors.New("connection reset")) {
+		t.Error("a plain error is a request error")
+	}
+}
+
+func second[T any](_ T, err error) error { return err }

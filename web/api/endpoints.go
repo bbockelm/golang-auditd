@@ -1,0 +1,156 @@
+// Package api serves query.Querier over HTTP (/api/v1/...), as an OpenAPI document, and as MCP
+// tools. One table of endpoints drives all three: each endpoint is one Querier method, its
+// parameters are the fields of the method's request struct, and its result is the method's
+// result, Basis included.
+//
+// The package reaches the HTCondorDB only through the Querier interface; it imports no store,
+// collector or writer package (a test checks).
+package api
+
+import (
+	"context"
+	"reflect"
+
+	"github.com/bbockelm/golang-auditd/query"
+)
+
+// Querier is what the API reads with; *query.Querier is one.
+type Querier interface {
+	FailedAuth(context.Context, query.FailedAuthRequest) (*query.FailedAuthResult, error)
+	FailedAuthTrend(context.Context, query.FailedAuthTrendRequest) (*query.FailedAuthTrendResult, error)
+	Session(context.Context, query.SessionRequest) (*query.SessionResult, error)
+	Credential(context.Context, query.CredentialRequest) (*query.CredentialResult, error)
+	Sources(context.Context) (*query.SourcesResult, error)
+	Search(context.Context, query.SearchRequest) (*query.SearchResult, error)
+	Peers(context.Context, query.PeersRequest) (*query.PeersResult, error)
+	Identities(context.Context, query.IdentitiesRequest) (*query.IdentitiesResult, error)
+	Actors(context.Context, query.ActorsRequest) (*query.ActorsResult, error)
+	ResumedElsewhere(context.Context, query.ResumedElsewhereRequest) (*query.ResumedElsewhereResult, error)
+	Versions(context.Context, query.VersionsRequest) (*query.VersionsResult, error)
+	Coverage(context.Context) (*query.CoverageResult, error)
+	Changes(context.Context, query.ChangesRequest) (*query.ChangesResult, error)
+	TextIndexes(context.Context, query.TextIndexesRequest) (*query.TextIndexesResult, error)
+}
+
+var _ Querier = (*query.Querier)(nil)
+
+// Endpoint is one Querier method: GET /api/v1/<Name>, and the MCP tool <Tool>.
+type Endpoint struct {
+	Name        string
+	Tool        string
+	Title       string
+	Description string
+	Params      []Param
+	Result      reflect.Type
+	call        func(ctx context.Context, q Querier, req reflect.Value) (any, error)
+	request     reflect.Type // nil: the method takes no request
+}
+
+// endpoint builds an Endpoint from a Querier method taking Req.
+func endpoint[Req, Res any](name, tool, title, desc string, required []string,
+	call func(Querier, context.Context, Req) (*Res, error)) Endpoint {
+	rt := reflect.TypeFor[Req]()
+	return Endpoint{
+		Name: name, Tool: tool, Title: title, Description: desc,
+		Params:  paramsOf(rt, required),
+		Result:  reflect.TypeFor[Res](),
+		request: rt,
+		call: func(ctx context.Context, q Querier, req reflect.Value) (any, error) {
+			return call(q, ctx, req.Interface().(Req))
+		},
+	}
+}
+
+// noRequest builds an Endpoint from a Querier method that takes no request.
+func noRequest[Res any](name, tool, title, desc string, call func(Querier, context.Context) (*Res, error)) Endpoint {
+	return Endpoint{
+		Name: name, Tool: tool, Title: title, Description: desc,
+		Params: []Param{},
+		Result: reflect.TypeFor[Res](),
+		call: func(ctx context.Context, q Querier, _ reflect.Value) (any, error) {
+			return call(q, ctx)
+		},
+	}
+}
+
+const basisNote = " Every result carries a basis: whether it was read from raw records, a summary table " +
+	"or a table, which table, the window answered, why, and for a summary how current it is (coveredThrough)."
+
+const windowNote = " A window with no start, one longer than 48 hours, or one reaching past the raw " +
+	"archive's retention is answered from daily summaries; a shorter one from raw records."
+
+// Endpoints is every endpoint, in the order the API documents them.
+var Endpoints = []Endpoint{
+	endpoint("failed-auth", "failed_auth", "Failed authentication",
+		"Failed security handshakes, failed authentication attempts and refused commands, counted by peer host "+
+			"(by=peer) or by identity (by=user), most failures first."+windowNote+basisNote,
+		nil, Querier.FailedAuth),
+	endpoint("failed-auth-trend", "failed_auth_trend", "Failed authentication over time",
+		"Failed handshakes, failed authentication attempts and refused commands per hour or per day, oldest "+
+			"first, from the audit_hourly summary."+basisNote,
+		nil, Querier.FailedAuthTrend),
+	endpoint("session", "session", "Session timeline",
+		"Every record of one security session across daemons, oldest first, and the session's summary "+
+			"(peers, daemons, resumptions, how it ended). ref is the SessionRef the records carry. The records "+
+			"are empty once the raw archive has expired them; the summary is kept longer."+basisNote,
+		[]string{"ref"}, Querier.Session),
+	endpoint("credential", "credential", "Credential use",
+		"Where a credential was used: a token's jti, a certificate's SHA-256 fingerprint (colons allowed), or a "+
+			"CredKey (jti:..., cert:..., key:<issuer>#<kid>). Gives uses, hosts, daemons, users, first and last "+
+			"seen; from raw records also a breakdown by daemon, type and outcome."+windowNote+basisNote,
+		[]string{"id"}, Querier.Credential),
+	noRequest("sources", "sources", "Audit sources",
+		"The daemons whose audit journals are collected: state (following, catching_up, error, ...), lag, "+
+			"last error, counts of records, gaps and chain breaks."+basisNote,
+		Querier.Sources),
+	endpoint("search", "search", "Search records",
+		"Full-text search of the raw audit records, newest first. query is words that must all match: word, "+
+			"prefix*, \"a phrase\", -excluded. field narrows the attributes searched; types narrows record "+
+			"types (for example auth.attempt, authz.denied, app.*). supported is false, with a message, when "+
+			"the HTCondorDB cannot search text."+basisNote,
+		[]string{"query"}, Querier.Search),
+	endpoint("peers", "peers", "Peer hosts",
+		"Per peer host: records, failures, denials, first and last seen, counts by type, outcome and reason, "+
+			"and the identities seen from it; most failures and denials first."+windowNote+basisNote,
+		nil, Querier.Peers),
+	endpoint("identities", "identities", "Identities",
+		"Per identity (the record's user, else the identity authentication established): records, failures, "+
+			"denials, counts by type and outcome, and the peers and daemons it was seen at."+windowNote+basisNote,
+		nil, Querier.Identities),
+	endpoint("actors", "actors", "Actors",
+		"Application events (app.*) by who acted (actor), on whose behalf (onBehalfOf) and type: outcomes, "+
+			"targets, first and last; latest first."+windowNote+basisNote,
+		nil, Querier.Actors),
+	endpoint("resumed-elsewhere", "resumed_elsewhere", "Sessions resumed elsewhere",
+		"Security sessions resumed from a host other than the one that created them, latest first."+
+			windowNote+basisNote,
+		nil, Querier.ResumedElsewhere),
+	endpoint("versions", "versions", "Daemon versions",
+		"Daemons in the pool inventory that match a filter, and counts by version. Filter terms must all hold: "+
+			"condor<24.0.5 (operators = != < <= > >=), condor:24.0 (a version prefix), go>=v0.30, cedar:0.7, "+
+			"classad<0.51, os:el8, arch=aarch64, subsys=schedd, type=scheduler, or a word matched against names, "+
+			"machines and addresses. Daemons that publish no version a term names are listed as unknown."+basisNote,
+		nil, Querier.Versions),
+	noRequest("coverage", "coverage", "Audit coverage",
+		"Present daemons whose audit trail is not collected: no_stream (the daemon publishes no audit stream), "+
+			"no_source (it does, and no source follows it), not_live (its source is not following)."+basisNote,
+		Querier.Coverage),
+	endpoint("changes", "changes", "Inventory changes",
+		"Changes to the pool inventory, newest first: daemons appearing and disappearing, and version and OS "+
+			"changes."+basisNote,
+		nil, Querier.Changes),
+	endpoint("text-indexes", "text_indexes", "Text indexes",
+		"The audit archive's full-text indexes: which are present and which are missing (searches without "+
+			"them scan)."+basisNote,
+		nil, Querier.TextIndexes),
+}
+
+// Lookup returns the endpoint named name.
+func Lookup(name string) (*Endpoint, bool) {
+	for i := range Endpoints {
+		if Endpoints[i].Name == name {
+			return &Endpoints[i], true
+		}
+	}
+	return nil, false
+}
