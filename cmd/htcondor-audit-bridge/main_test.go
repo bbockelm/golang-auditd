@@ -184,6 +184,35 @@ func TestSettings(t *testing.T) {
 	}
 }
 
+func TestSettingsRefuseNonFileSource(t *testing.T) {
+	for _, tc := range []struct{ key, value string }{
+		{"SCHEDD_AUDIT_LOG", "SYSLOG"},
+		{"SCHEDD_AUDIT_LOG", "1>"},
+		{"SCHEDD_AUDIT_LOG", "2>"},
+		{"SCHEDD_AUDIT_LOG", ">BUFFER"},
+		{"AUDIT_BRIDGE_SOURCE_LOG", "SYSLOG"},
+		{"LOG_TO_SYSLOG", "true"},
+	} {
+		cfg := testConfig(t, "/var/log/condor")
+		cfg.Set(tc.key, tc.value)
+		if _, err := resolveSettings(cfg); err == nil {
+			t.Errorf("%s = %s was accepted as a source log", tc.key, tc.value)
+		}
+	}
+
+	// An explicit file wins over LOG_TO_SYSLOG.
+	cfg := testConfig(t, "/var/log/condor")
+	cfg.Set("LOG_TO_SYSLOG", "true")
+	cfg.Set("AUDIT_BRIDGE_SOURCE_LOG", "/var/log/schedd-audit/SchedAuditLog")
+	s, err := resolveSettings(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.source != "/var/log/schedd-audit/SchedAuditLog" {
+		t.Errorf("source %q", s.source)
+	}
+}
+
 // reader is the identity the test reads the journal as.
 const reader = "auditd@pool"
 
