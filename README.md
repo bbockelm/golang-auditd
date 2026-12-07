@@ -232,7 +232,7 @@ Its place is in a state file: the file's identity, the offset, the connection ta
 
 ### Configure
 
-On the schedd, the audit log must be on. It is by default (`SCHEDD_AUDIT_LOG = $(LOG)/SchedAuditLog`); a configuration that sets it empty turns it off.
+On the schedd, the audit log must be on and written to a file. It is by default (`SCHEDD_AUDIT_LOG = $(LOG)/SchedAuditLog`); a configuration that sets it empty turns it off. The bridge refuses to start when the log goes to syslog (`SCHEDD_AUDIT_LOG = SYSLOG`, or `LOG_TO_SYSLOG = true` without `AUDIT_BRIDGE_SOURCE_LOG`), standard output or standard error.
 
 Run the bridge under condor_master on the same host:
 

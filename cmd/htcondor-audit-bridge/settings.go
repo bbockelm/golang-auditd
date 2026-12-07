@@ -42,12 +42,29 @@ func get(cfg *config.Config, key string) string {
 	return strings.TrimSpace(v)
 }
 
+// dprintfDestinations are the log paths a C++ daemon's dprintf treats as a
+// destination rather than a file name.
+var dprintfDestinations = map[string]string{
+	"SYSLOG":  "syslog",
+	"1>":      "standard output",
+	"2>":      "standard error",
+	">BUFFER": "an in-memory buffer",
+}
+
 // resolveSettings reads the bridge's settings from cfg.
 func resolveSettings(cfg *config.Config) (settings, error) {
 	var s settings
 	s.source = get(cfg, Subsys+"_SOURCE_LOG")
 	if s.source == "" {
+		if cfg.GetBool("LOG_TO_SYSLOG", false) {
+			return s, fmt.Errorf("LOG_TO_SYSLOG is true, so the schedd writes its audit log to syslog; "+
+				"the bridge follows a file: set %s_SOURCE_LOG to a file the schedd writes", Subsys)
+		}
 		s.source = get(cfg, "SCHEDD_AUDIT_LOG")
+	}
+	if dest, ok := dprintfDestinations[s.source]; ok {
+		return s, fmt.Errorf("the source log %q sends the schedd's audit log to %s, not a file; "+
+			"the bridge follows a file: set SCHEDD_AUDIT_LOG (or %s_SOURCE_LOG) to one", s.source, dest, Subsys)
 	}
 	if s.source == "" {
 		if dir := get(cfg, "LOG"); dir != "" {
