@@ -33,6 +33,7 @@ frontend-test:
 build-web: frontend
 	$(GO) build -tags embed_frontend -o $(BINDIR)/htcondor-auditd ./cmd/htcondor-auditd
 	$(GO) build -o $(BINDIR)/htcondor-audit-query ./cmd/htcondor-audit-query
+	$(GO) build -o $(BINDIR)/htcondor-audit-bridge ./cmd/htcondor-audit-bridge
 
 # The integration test skips unless it finds an htcondordb binary: set
 # AUDITD_TEST_HTCONDORDB (a binary) or AUDITD_TEST_HTCONDORDB_SRC (a checkout).
