@@ -100,6 +100,14 @@ func TestDispatch(t *testing.T) {
 		!strings.Contains(out.String(), "no matching key") {
 		t.Errorf("search: %v\n%s", err, out.String())
 	}
+	// Ages in days and weeks, as auditd's own settings take them.
+	for _, since := range []string{"7d", "2w", "1.5d"} {
+		out.Reset()
+		if err := dispatch(ctx, "search", []string{"matching", "-since", since, "-json"}, connect, &out, o); err != nil ||
+			!strings.Contains(out.String(), "no matching key") {
+			t.Errorf("search -since %s: %v\n%s", since, err, out.String())
+		}
+	}
 	out.Reset()
 	if err := dispatch(ctx, "failed-auth", []string{"-since", "0"}, connect, &out, o); err != nil ||
 		!strings.Contains(out.String(), "from summary") || !strings.Contains(out.String(), "192.0.2.1") {
@@ -120,6 +128,8 @@ func TestDispatch(t *testing.T) {
 	refused("failed-auth", "-by", "host")
 	refused("peers", "-mode", "fast")
 	refused("sources", "extra")
+	refused("search", "x", "-since", "7x")
+	refused("search", "x", "-since", "-1h")
 }
 
 type noAds struct{}

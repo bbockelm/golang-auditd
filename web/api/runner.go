@@ -93,8 +93,9 @@ func (r *Runner) Run(ctx context.Context, e *Endpoint, args map[string][]string,
 	return e.call(ctx, r.q, req)
 }
 
-// StatusOf maps a call's error to an HTTP status: 400 for a request refused as asked, 503 when
-// busy, 504 past the deadline, 502 for any other failure of the HTCondorDB.
+// StatusOf maps a call's error to an HTTP status: 400 for a request refused as asked, 404 when
+// auditd keeps no inventory, 503 when busy, 504 past the deadline, 502 for any other failure of
+// the HTCondorDB.
 func StatusOf(err error) int {
 	var pe *ParamError
 	switch {
@@ -102,6 +103,8 @@ func StatusOf(err error) int {
 		return http.StatusOK
 	case errors.As(err, &pe), query.IsRequestError(err):
 		return http.StatusBadRequest
+	case errors.Is(err, query.ErrNoInventory):
+		return http.StatusNotFound
 	case errors.Is(err, ErrBusy):
 		return http.StatusServiceUnavailable
 	case errors.Is(err, context.DeadlineExceeded):

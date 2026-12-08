@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -343,5 +344,11 @@ func TestOpenAPI(t *testing.T) {
 		if _, ok := props["basis"]; !ok {
 			t.Errorf("%s: the result schema has no basis: %v", e.Name, schema)
 		}
+	}
+}
+
+func TestStatusOfNoInventory(t *testing.T) {
+	if got := StatusOf(fmt.Errorf("versions: %w", query.ErrNoInventory)); got != http.StatusNotFound {
+		t.Errorf("StatusOf(ErrNoInventory) = %d, want 404", got)
 	}
 }
