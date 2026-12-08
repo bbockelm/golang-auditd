@@ -2,6 +2,7 @@ package query
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -15,10 +16,24 @@ import (
 	"github.com/bbockelm/golang-auditd/store"
 )
 
+// ErrNoInventory is what Versions, Coverage and Changes return when the HTCondorDB has no
+// inventory tables: htcondor-auditd keeps an inventory only when it has a collector to ask.
+var ErrNoInventory = errors.New("no daemon inventory: htcondor-auditd keeps one only with a collector " +
+	"to discover daemons from (COLLECTOR_HOST set, AUDITD_INVENTORY_CONSTRAINT not false)")
+
+// noInventory turns the HTCondorDB's refusal to read a missing inventory table into
+// ErrNoInventory, and returns any other error unchanged.
+func noInventory(err error, table string) error {
+	if err != nil && strings.Contains(err.Error(), "no such table: "+table) {
+		return ErrNoInventory
+	}
+	return err
+}
+
 func (q *Querier) daemons(ctx context.Context) ([]inventory.Daemon, error) {
 	ads, err := q.rows(ctx, store.TableInventory, "true")
 	if err != nil {
-		return nil, err
+		return nil, noInventory(err, store.TableInventory)
 	}
 	out := make([]inventory.Daemon, 0, len(ads))
 	for _, ad := range ads {
@@ -219,7 +234,7 @@ func (q *Querier) Changes(ctx context.Context, req ChangesRequest) (*ChangesResu
 	}
 	ads, info, err := topK(ctx, q.DB, store.TableInventoryChanges, strings.Join(parts, " && "), changeAttrs, "Time", req.Page)
 	if err != nil {
-		return nil, err
+		return nil, noInventory(err, store.TableInventoryChanges)
 	}
 	res := &ChangesResult{Basis: Basis{Source: SourceTable, Table: store.TableInventoryChanges, From: req.Since},
 		Changes: []inventory.Change{}, PageInfo: info}

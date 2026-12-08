@@ -19,6 +19,7 @@ import (
 
 	"github.com/htcondor/golang-htcondor/audit"
 	"github.com/htcondor/golang-htcondor/config"
+	"github.com/htcondor/golang-htcondor/logging"
 
 	"github.com/bbockelm/golang-auditd/dbconn"
 	"github.com/bbockelm/golang-auditd/ingest"
@@ -29,12 +30,13 @@ import (
 
 const usage = `htcondor-audit-query: audit questions answered from an HTCondorDB
 
-  htcondor-audit-query [-db ADDR] [-token FILE] [-timeout DUR] [-json] COMMAND [ARGS]
+  htcondor-audit-query [-db ADDR] [-token FILE] [-timeout DUR] [-json] [-debug] COMMAND [ARGS]
 
-Windowed commands take -since DUR (how far back; 0 is everything), -until DUR
-(how long ago the window ends), -mode auto|raw|summary, and the paged ones
--limit N and -cursor C (the "next" a previous page printed). In mode auto a
-window longer than 48h, or with no start, is read from the summary tables.
+Windowed commands take -since AGE (how far back: 30m, 24h, 7d, 2w; 0 is
+everything), -until AGE (how long ago the window ends), -mode
+auto|raw|summary, and the paged ones -limit N and -cursor C (the "next" a
+previous page printed). In mode auto a window longer than 48h, or with no
+start, is read from the summary tables.
 
 Commands:
   failed-auth [-since 24h] [-by peer|user]
@@ -70,6 +72,9 @@ Commands:
 
 -db defaults to AUDITD_HTCONDORDB, else the local HTCondorDB (HTCONDORDB_ADDRESS_FILE,
 $(LOG)/.htcondordb_address or HTCONDORDB_HOST). Reading needs READ at the HTCondorDB.
+
+Only warnings and errors are logged to stderr; TOOL_DEBUG adds more (cedar:info
+for the CEDAR handshake), and -debug logs everything.
 `
 
 // dbClient is what the commands use; *dbrpc.Client is one.
@@ -99,6 +104,7 @@ func run(args []string, out io.Writer) error {
 	token := fs.String("token", "", "token file to authenticate with")
 	timeout := fs.Duration("timeout", time.Minute, "how long the query may take")
 	asJSON := fs.Bool("json", false, "print JSON")
+	debug := fs.Bool("debug", false, "log everything, the CEDAR handshake included, to stderr")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -109,6 +115,9 @@ func run(args []string, out io.Writer) error {
 	cfg, err := config.NewWithOptions(config.ConfigOptions{Subsystem: "TOOL"})
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
+	}
+	if err := toolLogging(cfg, *debug); err != nil {
+		return err
 	}
 	explicit := *dbAddr
 	if explicit == "" {
@@ -137,6 +146,43 @@ func run(args []string, out io.Writer) error {
 	return dispatch(ctx, fs.Arg(0), fs.Args()[1:], connect, out, opts)
 }
 
+// toolLogging sends what the libraries log, CEDAR's handshake steps among them, to stderr:
+// warnings and errors, more where TOOL_DEBUG asks (TOOL_DEBUG = cedar:info), everything with
+// -debug.
+func toolLogging(cfg *config.Config, debug bool) error {
+	levels := logging.ParseDestinationLevels("TOOL", cfg)
+	def := logging.VerbosityWarn
+	if debug {
+		def = logging.VerbosityDebug
+		for d := range levels {
+			levels[d] = logging.VerbosityDebug
+		}
+	}
+	if _, err := logging.New(&logging.Config{OutputPath: "stderr", DestinationLevels: levels, DefaultLevel: def}); err != nil {
+		return fmt.Errorf("logging: %w", err)
+	}
+	return nil
+}
+
+// ageFlag is a -since or -until value: a Go duration (90m, 1h30m) or an age as parseAge reads
+// it (7d, 2w, or seconds).
+type ageFlag time.Duration
+
+func (a *ageFlag) String() string { return time.Duration(*a).String() }
+
+func (a *ageFlag) Set(v string) error {
+	if d, err := time.ParseDuration(strings.TrimSpace(v)); err == nil && d >= 0 {
+		*a = ageFlag(d)
+		return nil
+	}
+	d, ok := parseAge(v)
+	if !ok {
+		return errors.New("want a duration such as 30m, 24h, 7d or 2w")
+	}
+	*a = ageFlag(d)
+	return nil
+}
+
 // parseAge reads an age as auditd's settings do: seconds, or a number with s, m, h, d or w.
 func parseAge(v string) (time.Duration, bool) {
 	v = strings.ToLower(strings.TrimSpace(v))
@@ -158,7 +204,7 @@ func parseAge(v string) (time.Duration, bool) {
 type cmdFlags struct {
 	fs            *flag.FlagSet
 	json          *bool
-	since, until  *time.Duration
+	since, until  *ageFlag
 	mode          *string
 	limit         *int
 	cursor        *string
@@ -170,8 +216,10 @@ func newFlags(name string, sinceDefault time.Duration, windowed, paged bool) *cm
 	c.fs.SetOutput(io.Discard)
 	c.json = c.fs.Bool("json", false, "print JSON")
 	if windowed {
-		c.since = c.fs.Duration("since", sinceDefault, "how far back (0: everything)")
-		c.until = c.fs.Duration("until", 0, "how long ago the window ends")
+		since, until := ageFlag(sinceDefault), ageFlag(0)
+		c.since, c.until = &since, &until
+		c.fs.Var(c.since, "since", "how far back, e.g. 24h or 7d (0: everything)")
+		c.fs.Var(c.until, "until", "how long ago the window ends")
 		c.mode = c.fs.String("mode", query.ModeAuto, "auto, raw or summary")
 	}
 	if paged {
@@ -200,10 +248,10 @@ func (c *cmdFlags) parse(args []string) ([]string, error) {
 func (c *cmdFlags) windowAt(now time.Time) (query.Window, error) {
 	var w query.Window
 	if *c.since > 0 {
-		w.Since = now.Add(-*c.since)
+		w.Since = now.Add(-time.Duration(*c.since))
 	}
 	if *c.until > 0 {
-		w.Until = now.Add(-*c.until)
+		w.Until = now.Add(-time.Duration(*c.until))
 	}
 	w.Mode = *c.mode
 	switch w.Mode {
