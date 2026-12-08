@@ -119,7 +119,7 @@ func TestCollectionWhileWebStalls(t *testing.T) {
 		Store: store.New(conn, store.ArchiveOptions{}),
 		Discovery: &collect.Discovery{Static: []collect.Source{{Name: "testd", Address: js.Addr,
 			Host: "testd.example.org", Subsys: "TESTD", DaemonName: "testd"}}},
-		Read: js.Read, StateInterval: 20 * time.Millisecond, DiscoverInterval: time.Hour,
+		Read: collect.AddrReader(js.Read), StateInterval: 20 * time.Millisecond, DiscoverInterval: time.Hour,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {

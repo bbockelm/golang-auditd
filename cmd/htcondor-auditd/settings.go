@@ -98,6 +98,7 @@ func resolveSettings(cfg *config.Config) (s settings, bad []string, err error) {
 			Subsys:     strings.ToUpper(get(cfg, p+"SUBSYS")),
 			DaemonName: get(cfg, p+"DAEMON_NAME"),
 			Static:     true,
+			TokenFile:  get(cfg, p+"TOKEN_FILE"),
 		}
 		if src.Host == "" {
 			src.Host = hostcheck.PrimaryHost(addr)
@@ -202,7 +203,7 @@ func (s settings) signature() string {
 		fmt.Fprintf(&b, "%s=%v;", t, s.summaryMaxAge[t])
 	}
 	for _, src := range s.static {
-		fmt.Fprintf(&b, "%s=%s,%s,%s,%s;", src.Name, src.Address, src.Host, src.Subsys, src.DaemonName)
+		fmt.Fprintf(&b, "%s=%s,%s,%s,%s,%s;", src.Name, src.Address, src.Host, src.Subsys, src.DaemonName, src.TokenFile)
 	}
 	return b.String()
 }

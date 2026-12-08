@@ -162,6 +162,7 @@ Standalone, it reads `CONDOR_CONFIG` and listens for commands on `-listen` (defa
 | `AUDITD_SOURCE_<NAME>_HOST` | the address's host | `Host` written on its records. |
 | `AUDITD_SOURCE_<NAME>_SUBSYS` | | `Subsys` written on its records. |
 | `AUDITD_SOURCE_<NAME>_DAEMON_NAME` | `<NAME>` | `DaemonName` written on its records. |
+| `AUDITD_SOURCE_<NAME>_TOKEN_FILE` | `AUDITD_TOKEN_FILE` | A token file offered to this source alone over `AUDIT_READ`, so a source can be read with a credential that no other source accepts. |
 | `AUDITD_TOKEN_FILE` | | A token file; when set, the only token offered to sources over `AUDIT_READ`. Other methods follow `SEC_CLIENT_*` as usual. |
 | `AUDITD_SOURCES_REVERSE_DNS` | `true` | A discovered ad whose address is an IP address is followed only if its `Machine` resolves to that address and the address resolves back to its `Machine`. `false` checks the forward lookup alone. Daemons behind NAT or CCB often advertise private addresses with no reverse DNS: list those statically, or set this to `false`. |
 | `AUDITD_DISCOVER_INTERVAL` | `60` | Seconds between collector queries. |

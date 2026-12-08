@@ -27,6 +27,9 @@ type Source struct {
 	// Static marks a source the administrator listed (AUDITD_SOURCES). Its identity is
 	// configuration; it skips host validation.
 	Static bool
+	// TokenFile, for a static source, is the only token offered to it; "" means
+	// AUDITD_TOKEN_FILE's.
+	TokenFile string
 	// StreamID, HeadSeq and OldestSeq are what the collector ad last said (AuditStreamId,
 	// AuditSeqHead, AuditSeqOldest); zero for a static source.
 	StreamID  string

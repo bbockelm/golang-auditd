@@ -82,7 +82,7 @@ func TestFollowJournal(t *testing.T) {
 	db := journaltest.OpenDB(t, srv.Dial)
 
 	js.Record(20)
-	f := follow(t, srv.Dial, staticTestd(js), js.Read, time.Hour)
+	f := follow(t, srv.Dial, staticTestd(js), AddrReader(js.Read), time.Hour)
 	db.CaughtUp("testd", js)
 
 	startRot := js.J.Stats().RotationSeq
@@ -108,7 +108,7 @@ func TestFollowJournal(t *testing.T) {
 		t.Fatalf("cursor at shutdown %d, journal head %d", applied, js.J.Stats().Seq)
 	}
 	js.Record(15)
-	f = follow(t, srv.Dial, staticTestd(js), js.Read, time.Hour)
+	f = follow(t, srv.Dial, staticTestd(js), AddrReader(js.Read), time.Hour)
 	db.CaughtUp("testd", js)
 	db.CheckComplete(js, verifiedHost, verifiedName)
 
@@ -116,7 +116,7 @@ func TestFollowJournal(t *testing.T) {
 	f.stop()
 	db.DeleteSources()
 	js.Record(5)
-	follow(t, srv.Dial, staticTestd(js), js.Read, time.Hour)
+	follow(t, srv.Dial, staticTestd(js), AddrReader(js.Read), time.Hour)
 	db.CaughtUp("testd", js)
 	db.CheckComplete(js, verifiedHost, verifiedName)
 }
@@ -140,7 +140,7 @@ func TestFollowStreamOwnedOnce(t *testing.T) {
 	d.Collector = &fakeCollector{ads: []*classad.ClassAd{ad}}
 	const discovered = "TESTD/testd@localhost"
 
-	f := follow(t, srv.Dial, d, js.Read, time.Hour)
+	f := follow(t, srv.Dial, d, AddrReader(js.Read), time.Hour)
 	var owner, other string
 	journaltest.Eventually(t, 20*time.Second, func() bool {
 		a, b := db.SourceRow("testd"), db.SourceRow(discovered)
@@ -299,7 +299,7 @@ func TestFollowStreamChangeBacksOff(t *testing.T) {
 		h.OldestSeq, h.HeadSeq, h.Gap = 0, 0, false
 		return h
 	}}
-	run := follow(t, srv.Dial, staticFake(), f.Read, time.Hour)
+	run := follow(t, srv.Dial, staticFake(), AddrReader(f.Read), time.Hour)
 	time.Sleep(2 * time.Second) // the window being measured
 	run.stop()
 	// Reads at 0s, 0.5s, 1.5s, 3.5s: three in two seconds.
@@ -316,7 +316,7 @@ func TestFollowIdleTimeout(t *testing.T) {
 	f := &fakeSource{stream: "s1", lines: chain(3, nil), silent: true}
 	conn := store.NewConn(srv.Dial, 0)
 	t.Cleanup(conn.Close)
-	svc, err := New(Config{Store: store.New(conn, store.ArchiveOptions{}), Discovery: staticFake(), Read: f.Read,
+	svc, err := New(Config{Store: store.New(conn, store.ArchiveOptions{}), Discovery: staticFake(), Read: AddrReader(f.Read),
 		StateInterval: 20 * time.Millisecond, IdleTimeout: 100 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
@@ -351,7 +351,7 @@ func TestFollowUnstorableRecord(t *testing.T) {
 		}
 	})
 	f := &fakeSource{stream: "s1", lines: lines}
-	follow(t, srv.Dial, staticFake(), f.Read, time.Hour)
+	follow(t, srv.Dial, staticFake(), AddrReader(f.Read), time.Hour)
 	waitApplied(t, db, 6)
 	if n := archiveCount(t, db, `Type == "audit.unstorable" && Seq == 3 && RecordType == "session.created" && Error =!= undefined`); n != 1 {
 		t.Errorf("%d stand-ins for Seq 3", n)
@@ -371,7 +371,7 @@ func TestFollowCursorBehindArchive(t *testing.T) {
 	db := journaltest.OpenDB(t, srv.Dial)
 	lines := chain(50, nil)
 	f := &fakeSource{stream: "s1", lines: lines}
-	run := follow(t, srv.Dial, staticFake(), f.Read, time.Hour)
+	run := follow(t, srv.Dial, staticFake(), AddrReader(f.Read), time.Hour)
 	waitApplied(t, db, 50)
 	run.stop()
 
@@ -390,7 +390,7 @@ func TestFollowCursorBehindArchive(t *testing.T) {
 	f.oldest = 41
 	f.mu.Unlock()
 
-	follow(t, srv.Dial, staticFake(), f.Read, time.Hour)
+	follow(t, srv.Dial, staticFake(), AddrReader(f.Read), time.Hour)
 	waitApplied(t, db, 50)
 	if n := archiveCount(t, db, `Type == "audit.gap"`); n != 0 {
 		t.Errorf("%d gap rows for records the archive holds", n)
@@ -424,7 +424,7 @@ func TestFollowSourceForgotten(t *testing.T) {
 	db := journaltest.OpenDB(t, srv.Dial)
 	f := &fakeSource{stream: "s1", lines: chain(5, nil)}
 	fc := &fakeCollector{ads: []*classad.ClassAd{daemonAd("fake@localhost", "Fake", "localhost", "<localhost:1>", "s1")}}
-	run := follow(t, srv.Dial, &Discovery{Collector: fc}, f.Read, 20*time.Millisecond)
+	run := follow(t, srv.Dial, &Discovery{Collector: fc}, AddrReader(f.Read), 20*time.Millisecond)
 	const name = "FAKE/fake@localhost"
 	journaltest.Eventually(t, 10*time.Second, func() bool {
 		row := db.SourceRow(name)
@@ -475,7 +475,7 @@ func TestFollowAbsentAtShutdown(t *testing.T) {
 	f := &fakeSource{stream: "s1"}
 	conn := store.NewConn(srv.Dial, 0)
 	t.Cleanup(conn.Close)
-	svc, err := New(Config{Store: store.New(conn, store.ArchiveOptions{}), Discovery: staticFake(), Read: f.Read,
+	svc, err := New(Config{Store: store.New(conn, store.ArchiveOptions{}), Discovery: staticFake(), Read: AddrReader(f.Read),
 		StateInterval: time.Hour, DiscoverInterval: time.Hour})
 	if err != nil {
 		t.Fatal(err)
@@ -501,6 +501,6 @@ func TestFollowSlowDiscovery(t *testing.T) {
 	f := &fakeSource{stream: "s1", lines: chain(5, nil)}
 	d := staticFake()
 	d.Collector, d.QueryTimeout = blockingCollector{}, time.Hour
-	follow(t, srv.Dial, d, f.Read, time.Hour)
+	follow(t, srv.Dial, d, AddrReader(f.Read), time.Hour)
 	waitApplied(t, db, 5)
 }

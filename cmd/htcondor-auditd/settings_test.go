@@ -138,3 +138,39 @@ AUDITD_INVENTORY_CONSTRAINT = Machine != "test"
 		t.Errorf("default summary age %v", s.summaryMaxAge["audit_actor_daily"])
 	}
 }
+
+func TestSourceTokenFile(t *testing.T) {
+	s, _, err := resolveSettings(cfgOf(t, `AUDITD_SOURCES = ap9, cm2
+AUDITD_TOKEN_FILE = /tokens/default
+AUDITD_SOURCE_AP9_ADDRESS = ap9:9618
+AUDITD_SOURCE_AP9_TOKEN_FILE = /tokens/ap9
+AUDITD_SOURCE_CM2_ADDRESS = cm2:9618
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, src := range s.static {
+		files[src.Name] = readTokenFile(src, s.tokenFile)
+	}
+	if files["ap9"] != "/tokens/ap9" || files["cm2"] != "/tokens/default" {
+		t.Errorf("token files %v, want ap9 its own and cm2 the default", files)
+	}
+	if got := readTokenFile(collect.Source{Name: "found"}, ""); got != "" {
+		t.Errorf("no token files configured: %q, want the client's usual tokens", got)
+	}
+
+	// Changing a source's token file changes the signature, so auditd restarts collection.
+	s2, _, err := resolveSettings(cfgOf(t, `AUDITD_SOURCES = ap9, cm2
+AUDITD_TOKEN_FILE = /tokens/default
+AUDITD_SOURCE_AP9_ADDRESS = ap9:9618
+AUDITD_SOURCE_AP9_TOKEN_FILE = /tokens/ap9-new
+AUDITD_SOURCE_CM2_ADDRESS = cm2:9618
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.signature() == s2.signature() {
+		t.Error("a new source token file left the signature unchanged")
+	}
+}
