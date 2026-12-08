@@ -274,17 +274,27 @@ func checkTextIndexes(ctx context.Context, st *store.Store, log *slog.Logger) {
 }
 
 // read is auditd's AUDIT_READ: the client security configuration current at the time of the
-// call, at DAEMON level, with AUDITD_TOKEN_FILE as its only token when set.
-func (m *manager) read(ctx context.Context, addr string, req audit.ReadRequest, cb audit.ReadCallbacks) error {
+// call, at DAEMON level. The only token offered is src's own token file when it has one, else
+// AUDITD_TOKEN_FILE's when that is set.
+func (m *manager) read(ctx context.Context, src collect.Source, req audit.ReadRequest, cb audit.ReadCallbacks) error {
 	cfg := m.cfg.Load()
 	sec, err := htcondor.GetSecurityConfig(cfg, commands.AUDIT_READ, "CLIENT")
 	if err != nil {
 		return fmt.Errorf("security config: %w", err)
 	}
-	if tf := get(cfg, "AUDITD_TOKEN_FILE"); tf != "" {
+	if tf := readTokenFile(src, get(cfg, "AUDITD_TOKEN_FILE")); tf != "" {
 		sec.TokenFile, sec.TokenDir = tf, ""
 	}
-	return audit.ReadRemote(ctx, addr, sec, req, cb)
+	return audit.ReadRemote(ctx, src.Address, sec, req, cb)
+}
+
+// readTokenFile is the token file AUDIT_READ offers src: its own, else the default (which may
+// be "", for the client's usual token directory).
+func readTokenFile(src collect.Source, def string) string {
+	if src.TokenFile != "" {
+		return src.TokenFile
+	}
+	return def
 }
 
 func (m *manager) stopLocked() {

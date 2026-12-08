@@ -16,9 +16,17 @@ import (
 	"github.com/bbockelm/golang-auditd/store"
 )
 
-// ReadFunc reads a source's journal over AUDIT_READ: audit.ReadRemote with the daemon's client
-// security configuration bound. A seam for tests.
-type ReadFunc func(ctx context.Context, addr string, req audit.ReadRequest, cb audit.ReadCallbacks) error
+// ReadFunc reads src's journal over AUDIT_READ: audit.ReadRemote at src.Address with the
+// daemon's client security configuration bound. A seam for tests.
+type ReadFunc func(ctx context.Context, src Source, req audit.ReadRequest, cb audit.ReadCallbacks) error
+
+// AddrReader is a ReadFunc that reads at the source's address with read, the same for every
+// source.
+func AddrReader(read func(ctx context.Context, addr string, req audit.ReadRequest, cb audit.ReadCallbacks) error) ReadFunc {
+	return func(ctx context.Context, src Source, req audit.ReadRequest, cb audit.ReadCallbacks) error {
+		return read(ctx, src.Address, req, cb)
+	}
+}
 
 const (
 	initialBackoff = 500 * time.Millisecond
@@ -210,7 +218,7 @@ func (r *runner) session(ctx context.Context) (progressed bool, err error) {
 		r.metrics.Connected.WithLabelValues(name).Set(0)
 	}()
 
-	err = r.read(sctx, r.source().Address, req, audit.ReadCallbacks{
+	err = r.read(sctx, r.source(), req, audit.ReadCallbacks{
 		Header: func(h audit.Header) error {
 			touch()
 			if h.Error != "" {

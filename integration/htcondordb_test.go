@@ -235,7 +235,7 @@ func runAuditd(t *testing.T, dial store.Dialer, js *journaltest.Server) *running
 		Store: store.New(conn, store.ArchiveOptions{MaxAge: 400 * 86400}),
 		Discovery: &collect.Discovery{Static: []collect.Source{{Name: "testd", Address: js.Addr,
 			Host: "verified.example.org", Subsys: "TESTD", DaemonName: "testd@verified.example.org"}}},
-		Read:             js.Read,
+		Read:             collect.AddrReader(js.Read),
 		DiscoverInterval: time.Hour,
 		StateInterval:    50 * time.Millisecond,
 		Logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
