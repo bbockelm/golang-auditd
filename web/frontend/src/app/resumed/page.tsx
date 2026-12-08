@@ -1,6 +1,5 @@
 'use client';
 
-import Link from 'next/link';
 import { useState } from 'react';
 import { useAPI } from '@/lib/api';
 import type { ResumedElsewhereResult } from '@/lib/types';
@@ -10,7 +9,9 @@ import { Toolbar, WindowControls } from '@/components/Controls';
 import { Pager } from '@/components/Pager';
 import { PageHeader } from '@/components/Shell';
 import { Empty, ErrorBox, Loading } from '@/components/States';
-import { NameList, Table, Td, Th } from '@/components/Table';
+import { EventsLink, IdentityLink, NameLinks, SessionLink } from '@/components/Links';
+import { Table, Td, Th } from '@/components/Table';
+import { eventsHref } from '@/lib/links';
 
 export default function Resumed() {
   const [since, setSince] = useState('7d');
@@ -50,17 +51,17 @@ export default function Resumed() {
               {rows.map((s) => (
                 <tr key={s.sessionRef}>
                   <Td mono>
-                    <Link className="text-sky-700 underline dark:text-sky-400" href={`/session?ref=${encodeURIComponent(s.sessionRef)}`}>
-                      {s.sessionRef.slice(0, 16)}…
-                    </Link>
-                  </Td>
-                  <Td>{s.identity || '—'}</Td>
-                  <Td mono>{s.creatingPeer || '—'}</Td>
-                  <Td mono>
-                    <NameList names={s.elsewherePeers} />
+                    <SessionLink sessionRef={s.sessionRef} />
                   </Td>
                   <Td>
-                    <NameList names={s.daemons} />
+                    <IdentityLink id={s.identity} since={since} />
+                  </Td>
+                  <Td mono>{s.creatingPeer ? <EventsLink filter={{ peer: s.creatingPeer, since }}>{s.creatingPeer}</EventsLink> : '—'}</Td>
+                  <Td mono>
+                    <NameLinks names={s.elsewherePeers} href={(p) => eventsHref({ peer: p, session: s.sessionRef, since: '0' })} />
+                  </Td>
+                  <Td>
+                    <NameLinks names={s.daemons} href={(d) => eventsHref({ source: d, since })} />
                   </Td>
                   <Td>{formatTime(fromNanos(s.last))}</Td>
                 </tr>

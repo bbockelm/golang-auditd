@@ -9,6 +9,7 @@ import { Button, TextField, Toolbar, WindowControls } from '@/components/Control
 import { Pager } from '@/components/Pager';
 import { PageHeader } from '@/components/Shell';
 import { Empty, ErrorBox, Loading } from '@/components/States';
+import { EventsLink, IdentityLink } from '@/components/Links';
 import { NameList, Table, Td, Th } from '@/components/Table';
 
 export default function Actors() {
@@ -59,10 +60,16 @@ export default function Actors() {
             <tbody>
               {rows.map((r) => (
                 <tr key={`${r.actor}|${r.onBehalfOf}|${r.type}`}>
-                  <Td mono>{r.actor || '—'}</Td>
-                  <Td mono>{r.onBehalfOf || '—'}</Td>
-                  <Td mono>{r.type}</Td>
-                  <Td num>{formatCount(r.records)}</Td>
+                  <Td mono>{r.actor ? <EventsLink filter={{ actor: r.actor, since }}>{r.actor}</EventsLink> : '—'}</Td>
+                  <Td mono>
+                    <IdentityLink id={r.onBehalfOf} since={since} />
+                  </Td>
+                  <Td mono>
+                    <EventsLink filter={{ actor: r.actor, onBehalfOf: r.onBehalfOf, type: r.type, since }}>{r.type}</EventsLink>
+                  </Td>
+                  <Td num>
+                    <EventsLink filter={{ actor: r.actor, onBehalfOf: r.onBehalfOf, type: r.type, since }}>{formatCount(r.records)}</EventsLink>
+                  </Td>
                   <Td num>{formatCount(r.failures)}</Td>
                   <Td num>{formatCount(r.denials)}</Td>
                   <Td>

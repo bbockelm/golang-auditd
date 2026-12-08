@@ -8,6 +8,7 @@ import { formatCount, str } from '@/lib/format';
 import { gapReason } from '@/lib/labels';
 import { BasisNote } from '@/components/Basis';
 import { Select } from '@/components/Controls';
+import { EventsLink } from '@/components/Links';
 import { PageHeader, Section } from '@/components/Shell';
 import { Empty, ErrorBox, Loading } from '@/components/States';
 import { Table, Td, Th } from '@/components/Table';
@@ -72,11 +73,23 @@ export default function Overview() {
               <tbody>
                 {(peers.data?.rows ?? []).map((r) => (
                   <tr key={r.key}>
-                    <Td mono>{r.key || <span className="text-ink-400">(no peer recorded)</span>}</Td>
+                    <Td mono>
+                      {r.key ? (
+                        <EventsLink filter={{ peer: r.key, since, outcome: 'failure,denied' }}>{r.key}</EventsLink>
+                      ) : (
+                        <span className="text-ink-400">(no peer recorded)</span>
+                      )}
+                    </Td>
                     <Td num>{formatCount(r.handshake)}</Td>
                     <Td num>{formatCount(r.auth)}</Td>
                     <Td num>{formatCount(r.authz)}</Td>
-                    <Td num>{formatCount(r.total)}</Td>
+                    <Td num>
+                      {r.key ? (
+                        <EventsLink filter={{ peer: r.key, since, outcome: 'failure,denied' }}>{formatCount(r.total)}</EventsLink>
+                      ) : (
+                        formatCount(r.total)
+                      )}
+                    </Td>
                   </tr>
                 ))}
               </tbody>
@@ -117,7 +130,7 @@ export default function Overview() {
                   <tbody>
                     {(coverage.data.gaps ?? []).slice(0, 10).map((g) => (
                       <tr key={g.daemon.key}>
-                        <Td mono>{g.daemon.key}</Td>
+                        <Td mono>{g.source ? <EventsLink filter={{ source: g.source }}>{g.daemon.key}</EventsLink> : g.daemon.key}</Td>
                         <Td>{gapReason[g.reason] ?? g.reason}</Td>
                         <Td>{g.state || '—'}</Td>
                         <Td>{g.lastError || '—'}</Td>
@@ -163,7 +176,9 @@ function SourceHealth({ sources }: { sources: SourcesResult }) {
           <tbody>
             {trouble.slice(0, 10).map((s) => (
               <tr key={str(s.Source)}>
-                <Td mono>{str(s.Source)}</Td>
+                <Td mono>
+                  <EventsLink filter={{ source: str(s.Source) }}>{str(s.Source)}</EventsLink>
+                </Td>
                 <Td>{str(s.State)}</Td>
                 <Td num>{formatCount(Number(s.LagRecords ?? 0))}</Td>
                 <Td>{str(s.LastError) || '—'}</Td>

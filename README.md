@@ -398,6 +398,8 @@ Each windowed query in `htcondor-audit-query` and the `query` package reads summ
 | Who failed to authenticate, from where, how often | `failed-auth`, `peers`, `identities` | the error text of each failure (`search -field error`) |
 | Where a credential was used, by whom | `credential`: uses, hosts, daemons, users, first and last | per daemon, type and outcome |
 | A session's history | `session`: first and last, peers, daemons, resumptions, how it ended | the timeline, record by record |
+| Which sessions, which credentials | `sessions`, `credentials` | |
+| The records themselves | | `events`, a page at a time; `record`, one whole |
 | Sessions resumed from another host | `resumed-elsewhere` | |
 | Who acted on behalf of whom | `actors`: outcomes, targets | `Details` |
 | Anything by text | | `search` |
@@ -454,7 +456,7 @@ Filters (`htcondor-audit-query versions`) are terms that must all hold:
 
 A daemon that does not publish a version a term names (a C++ daemon has no `go` version) is listed apart as unknown.
 
-`coverage` lists present daemons whose trail auditd does not have: `no_stream` (no `AuditStreamId`: a C++ daemon, which serves no `AUDIT_READ`), `no_source` (a stream, and no source at its address), and `not_live` (a source that is not following, with its state and last error).
+`coverage` lists present daemons whose trail auditd does not have: `no_stream` (no `AuditStreamId`: a C++ daemon, which serves no `AUDIT_READ`), `no_source` (a stream, and no source at its address or reading it: a source is matched by address, else by the stream its cursor reads, so a static source listed at a Kubernetes Service's address covers the pod whose `AuditStreamId` it reads), and `not_live` (a source that is not following, with its state and last error).
 
 ## Web interface, API and MCP
 
@@ -462,8 +464,8 @@ With `AUDITD_HTTP_ADDRESS` set, auditd serves on one HTTPS listener:
 
 | Path | |
 |---|---|
-| `/` | The web interface: overview (failed authentication over time, top peers by failures, sources, coverage gaps), search, session timeline, credential, identities, actors, sessions resumed elsewhere, inventory (versions with filters such as `condor<24.0.5`, coverage, changes) and sources. Read-only. Every view says what it was read from: raw records, a summary (and the time it covers records through), or a table. |
-| `/api/v1/<endpoint>` | JSON, one GET endpoint per `query.Querier` method: `failed-auth`, `failed-auth-trend`, `session`, `credential`, `sources`, `search`, `peers`, `identities`, `actors`, `resumed-elsewhere`, `versions`, `coverage`, `changes`, `text-indexes`. Query parameters are the request's fields (`since=24h`, `by=user`, `limit=50`, ...); the answer is the result, `basis` included. Times are RFC 3339, or durations back from now (`90m`, `24h`, `7d`, `2w`). A request the query refuses is 400; a failing HTCondorDB 502; past the deadline 504; too many queries running 503. |
+| `/` | The web interface: overview (failed authentication over time, top peers by failures, sources, coverage gaps), events (raw records, newest first, filtered by window, type, outcome, host, source, subsystem, identity, peer, actor, session or credential; each row opens to the whole record), search, sessions and a session's timeline, credentials and one credential, identities and one identity (its sessions, credentials, peers, daemons and latest records), actors, sessions resumed elsewhere, inventory (versions with filters such as `condor<24.0.5`, coverage, changes) and sources. Identities, peers, sessions, credentials, hosts and sources link to the views filtered to them; filters are kept in the page's query string. Read-only. Every view says what it was read from: raw records, a summary (and the time it covers records through), or a table. |
+| `/api/v1/<endpoint>` | JSON, one GET endpoint per `query.Querier` method: `failed-auth`, `failed-auth-trend`, `session`, `sessions`, `credential`, `credentials`, `sources`, `search`, `events`, `record`, `peers`, `identities`, `actors`, `resumed-elsewhere`, `versions`, `coverage`, `changes`, `text-indexes`. Query parameters are the request's fields (`since=24h`, `by=user`, `limit=50`, ...); the answer is the result, `basis` included. Times are RFC 3339, or durations back from now (`90m`, `24h`, `7d`, `2w`). A request the query refuses is 400; a failing HTCondorDB 502; past the deadline 504; too many queries running 503. |
 | `/api/v1/openapi.json` | The API as an OpenAPI 3.1 document. |
 | `/mcp` | MCP over Streamable HTTP: one read-only tool per endpoint (`failed_auth`, `session`, `search`, ...), with input schemas from the request fields and output schemas from the results. |
 | `/auth/login`, `/auth/callback`, `/auth/logout`, `/auth/whoami` | Browser sign-in at the OpenID provider. |

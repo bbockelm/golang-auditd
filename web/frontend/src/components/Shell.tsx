@@ -5,17 +5,26 @@ import { usePathname } from 'next/navigation';
 import { useAPI } from '@/lib/api';
 import type { WhoAmI } from '@/lib/types';
 
-export const nav = [
+// also lists the pages a view leads to that count as part of it (a session from the sessions).
+export const nav: { href: string; label: string; also?: string[] }[] = [
   { href: '/', label: 'Overview' },
+  { href: '/events', label: 'Events' },
   { href: '/search', label: 'Search' },
-  { href: '/session', label: 'Session' },
-  { href: '/credential', label: 'Credential' },
-  { href: '/identities', label: 'Identities' },
+  { href: '/sessions', label: 'Sessions', also: ['/session'] },
+  { href: '/credentials', label: 'Credentials', also: ['/credential'] },
+  { href: '/identities', label: 'Identities', also: ['/identity'] },
   { href: '/actors', label: 'Actors' },
   { href: '/resumed', label: 'Resumed elsewhere' },
   { href: '/inventory', label: 'Inventory' },
   { href: '/sources', label: 'Sources' },
 ];
+
+/** current reports whether path is the nav entry's page, or one counted as part of it. */
+export function current(path: string | null, n: { href: string; also?: string[] }): boolean {
+  const p = (path ?? '').replace(/\/+$/, '') || '/';
+  if (n.href === '/') return p === '/';
+  return [n.href, ...(n.also ?? [])].some((h) => p === h || p.startsWith(`${h}/`));
+}
 
 export function Shell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
@@ -29,7 +38,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           </Link>
           <nav aria-label="Views" className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
             {nav.map((n) => {
-              const here = n.href === '/' ? path === '/' : path?.startsWith(n.href);
+              const here = current(path, n);
               return (
                 <Link
                   key={n.href}

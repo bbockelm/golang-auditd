@@ -9,7 +9,9 @@ import { Button, TextField, Toolbar, WindowControls } from '@/components/Control
 import { Pager } from '@/components/Pager';
 import { PageHeader } from '@/components/Shell';
 import { Empty, ErrorBox, Loading } from '@/components/States';
-import { NameList, Table, Td, Th } from '@/components/Table';
+import { EventsLink, IdentityLink, NameLinks } from '@/components/Links';
+import { Table, Td, Th } from '@/components/Table';
+import { eventsHref } from '@/lib/links';
 
 export default function Identities() {
   const [since, setSince] = useState('24h');
@@ -57,15 +59,27 @@ export default function Identities() {
             <tbody>
               {rows.map((r) => (
                 <tr key={r.identity}>
-                  <Td mono>{r.identity || <span className="text-ink-400">(none recorded)</span>}</Td>
-                  <Td num>{formatCount(r.records)}</Td>
-                  <Td num>{formatCount(r.failures)}</Td>
-                  <Td num>{formatCount(r.denials)}</Td>
-                  <Td>
-                    <NameList names={r.peers} />
+                  <Td mono>{r.identity ? <IdentityLink id={r.identity} since={since} /> : <span className="text-ink-400">(none recorded)</span>}</Td>
+                  <Td num>{r.identity ? <EventsLink filter={{ identity: r.identity, since }}>{formatCount(r.records)}</EventsLink> : formatCount(r.records)}</Td>
+                  <Td num>
+                    {r.identity && r.failures ? (
+                      <EventsLink filter={{ identity: r.identity, since, outcome: 'failure' }}>{formatCount(r.failures)}</EventsLink>
+                    ) : (
+                      formatCount(r.failures)
+                    )}
+                  </Td>
+                  <Td num>
+                    {r.identity && r.denials ? (
+                      <EventsLink filter={{ identity: r.identity, since, outcome: 'denied' }}>{formatCount(r.denials)}</EventsLink>
+                    ) : (
+                      formatCount(r.denials)
+                    )}
+                  </Td>
+                  <Td mono>
+                    <NameLinks names={r.peers} href={(p) => eventsHref({ identity: r.identity, peer: p, since })} />
                   </Td>
                   <Td>
-                    <NameList names={r.daemons} />
+                    <NameLinks names={r.daemons} href={(d) => eventsHref({ identity: r.identity, source: d, since })} />
                   </Td>
                   <Td>{formatTime(fromNanos(r.last))}</Td>
                 </tr>
