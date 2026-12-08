@@ -17,7 +17,7 @@
 # (web/frontend) and stages it in /out; otherwise /out is left empty and the
 # binaries are built without it. Runs on the build platform: the export is
 # the same files for every architecture.
-FROM --platform=$BUILDPLATFORM node:22-alpine AS frontend
+FROM --platform=$BUILDPLATFORM node:25-alpine AS frontend
 
 WORKDIR /src
 COPY . .
@@ -54,7 +54,7 @@ COPY --from=frontend /out/ ./web/ui/dist/
 RUN GOWORK=off packaging/build-binaries.sh "${TARGETOS}" "${TARGETARCH}" /out
 
 # --- Stage 3: runtime ---
-FROM alpine:3.21
+FROM alpine:3.24
 
 # ca-certificates: the web interface's OpenID provider and the HTCondorDB
 # connection verify TLS against the system roots.
