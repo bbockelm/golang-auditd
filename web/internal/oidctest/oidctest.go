@@ -29,6 +29,8 @@ type User struct {
 	Groups   []string
 	// GroupsInUserinfo puts the groups claim in userinfo only.
 	GroupsInUserinfo bool
+	// Userinfo holds more claims, which only userinfo carries.
+	Userinfo map[string]any
 }
 
 // Provider is the fake OpenID provider.
@@ -88,7 +90,11 @@ func Start(t testing.TB) *Provider {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"sub": u.Sub, "email": u.Email, "groups": u.Groups})
+		info := map[string]any{"sub": u.Sub, "email": u.Email, "groups": u.Groups}
+		for k, v := range u.Userinfo {
+			info[k] = v
+		}
+		_ = json.NewEncoder(w).Encode(info)
 	})
 	f.Server = httptest.NewServer(mux)
 	t.Cleanup(f.Server.Close)

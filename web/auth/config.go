@@ -10,7 +10,7 @@
 //
 // Either way, only identities named in AllowedUsers, or members of a group in AllowedGroups, get
 // in; everyone else gets 403. The policy is checked at sign-in, on every token refresh, and on every
-// request.
+// request. Requirements, when set, must also hold of the sign-in's claims.
 //
 // State (sessions, registered clients, grants) is kept in memory: a restart signs everyone out and
 // MCP clients authorize again.
@@ -19,6 +19,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -26,6 +27,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/PelicanPlatform/classad/classad"
 )
 
 // Paths this package serves.
@@ -68,10 +71,14 @@ type Config struct {
 	ClientSecret string
 	// Scopes requested upstream (default openid, profile, email).
 	Scopes []string
-	// UsernameClaim names a user (default preferred_username, falling back to email, then sub).
+	// UsernameClaim names a user (default preferred_username). A sign-in without it is refused.
 	UsernameClaim string
-	// GroupsClaim holds a user's groups (default groups), from the ID token or else userinfo.
+	// GroupsClaim holds a user's groups (default groups).
 	GroupsClaim string
+	// Requirements is a ClassAd expression over a sign-in's claims; only a sign-in for which it
+	// is true gets in. Empty: no requirement beyond AllowedUsers and AllowedGroups.
+	Requirements string
+	requirements *classad.Expr
 
 	// AllowedUsers and AllowedGroups are who may get in.
 	AllowedUsers  []string
@@ -125,6 +132,13 @@ func (c *Config) defaults() error {
 	if c.UsernameClaim == "" {
 		c.UsernameClaim = "preferred_username"
 	}
+	if r := strings.TrimSpace(c.Requirements); r != "" {
+		expr, err := classad.ParseExpr(r)
+		if err != nil {
+			return fmt.Errorf("the sign-in requirements are not a ClassAd expression: %w", err)
+		}
+		c.requirements = expr
+	}
 	if c.GroupsClaim == "" {
 		c.GroupsClaim = "groups"
 	}
@@ -156,6 +170,8 @@ type Identity struct {
 	Email    string   `json:"email,omitempty"`
 	Name     string   `json:"name,omitempty"`
 	Groups   []string `json:"groups,omitempty"`
+	// Claims names the claims the provider sent at sign-in, for the access log.
+	Claims []string `json:"claims,omitempty"`
 	// ClientID is the MCP client a request came through; empty for a browser.
 	ClientID string `json:"clientId,omitempty"`
 }

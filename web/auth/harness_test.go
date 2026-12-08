@@ -37,6 +37,12 @@ func (h *harness) setMCP(inner http.Handler) {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
+	return newHarnessWith(t, nil)
+}
+
+// newHarnessWith is newHarness with the configuration changed by edit first.
+func newHarnessWith(t *testing.T, edit func(*Config)) *harness {
+	t.Helper()
 	h := &harness{t: t, idp: oidctest.Start(t)}
 	handler := http.NotFoundHandler()
 	h.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
@@ -50,6 +56,9 @@ func newHarness(t *testing.T) *harness {
 			h.events = append(h.events, e)
 			h.mu.Unlock()
 		},
+	}
+	if edit != nil {
+		edit(&cfg)
 	}
 	p, err := New(t.Context(), cfg)
 	if err != nil {
