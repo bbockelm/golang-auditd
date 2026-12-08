@@ -4,10 +4,10 @@ go 1.27.0
 
 require (
 	authelia.com/provider/oauth2 v0.4.6
-	github.com/PelicanPlatform/classad v0.51.1-0.20261206170109-fb06d9272c90
-	github.com/PelicanPlatform/classad/collections v0.51.1-0.20261206170109-fb06d9272c90
-	github.com/PelicanPlatform/classad/db v0.51.1-0.20261206170109-fb06d9272c90
-	github.com/PelicanPlatform/classad/dbrpc v0.51.1-0.20261206170109-fb06d9272c90
+	github.com/PelicanPlatform/classad v0.54.1
+	github.com/PelicanPlatform/classad/collections v0.54.1
+	github.com/PelicanPlatform/classad/db v0.54.1
+	github.com/PelicanPlatform/classad/dbrpc v0.54.1
 	github.com/coreos/go-oidc/v3 v3.17.0
 	github.com/go-jose/go-jose/v4 v4.1.3
 	github.com/google/jsonschema-go v0.4.3
