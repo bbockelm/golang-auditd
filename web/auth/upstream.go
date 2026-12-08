@@ -5,10 +5,12 @@ import (
 	"crypto/hmac"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/PelicanPlatform/classad/classad"
 	"github.com/coreos/go-oidc/v3/oidc"
 	xoauth2 "golang.org/x/oauth2"
 )
@@ -81,9 +83,15 @@ func (u *upstream) authCodeURL(ctx context.Context, state string, l pendingLogin
 	return u.oauthConfig(p).AuthCodeURL(state, oidc.Nonce(l.Nonce), xoauth2.S256ChallengeOption(l.PKCEVerifier)), nil
 }
 
+// errRequirements is login's error for a sign-in the configured requirements refuse. login
+// returns the identity with it, for the access log.
+var errRequirements = errors.New("the sign-in does not satisfy the requirements")
+
 // login finishes a sign-in: it redeems the code with the PKCE verifier, verifies the ID token and
-// its nonce, and reads the user's claims, consulting userinfo when the ID token lacks the groups
-// claim.
+// its nonce, and reads the user's claims: the ID token's, and userinfo's where the ID token lacks
+// one. The username is the configured claim's value, and a sign-in without it is refused. When
+// the configuration has requirements, login returns errRequirements unless they evaluate to true
+// over the claims.
 func (u *upstream) login(ctx context.Context, code string, l pendingLogin) (Identity, error) {
 	p, verifier, err := u.get(ctx)
 	if err != nil {
@@ -109,7 +117,7 @@ func (u *upstream) login(ctx context.Context, code string, l pendingLogin) (Iden
 	if err := idt.Claims(&claims); err != nil {
 		return Identity{}, fmt.Errorf("reading the ID token's claims: %w", err)
 	}
-	if _, ok := claims[u.cfg.GroupsClaim]; !ok && p.UserInfoEndpoint() != "" {
+	if p.UserInfoEndpoint() != "" {
 		ui, err := p.UserInfo(ctx, xoauth2.StaticTokenSource(tok))
 		if err != nil {
 			return Identity{}, fmt.Errorf("fetching userinfo: %w", err)
@@ -128,17 +136,37 @@ func (u *upstream) login(ctx context.Context, code string, l pendingLogin) (Iden
 		}
 	}
 	str := func(k string) string { v, _ := claims[k].(string); return v }
-	id := Identity{Subject: idt.Subject, Email: str("email"), Name: str("name"), Groups: groupList(claims[u.cfg.GroupsClaim])}
-	for _, k := range []string{u.cfg.UsernameClaim, "email"} {
-		if v := str(k); v != "" {
-			id.Username = v
-			break
+	id := Identity{Subject: idt.Subject, Username: str(u.cfg.UsernameClaim), Email: str("email"), Name: str("name"),
+		Groups: groupList(claims[u.cfg.GroupsClaim]), Claims: claimNames(claims)}
+	if r := u.cfg.requirements; r != nil {
+		if ok, err := r.Eval(claimsAd(claims)).BoolValue(); err != nil || !ok {
+			return id, errRequirements
 		}
 	}
 	if id.Username == "" {
-		id.Username = id.Subject
+		return id, fmt.Errorf("the identity provider sent no %s claim", u.cfg.UsernameClaim)
 	}
 	return id, nil
+}
+
+// claimsAd is claims as a ClassAd, for the requirements. A claim a ClassAd cannot hold is left
+// out, so the requirements see it as UNDEFINED.
+func claimsAd(claims map[string]any) *classad.ClassAd {
+	ad := classad.New()
+	for k, v := range claims {
+		_ = ad.Set(k, v)
+	}
+	return ad
+}
+
+// claimNames is the sorted names of claims.
+func claimNames(claims map[string]any) []string {
+	names := make([]string, 0, len(claims))
+	for k := range claims {
+		names = append(names, k)
+	}
+	slices.Sort(names)
+	return names
 }
 
 // groupList reads a groups claim: a list of strings, or one string of comma- or space-separated

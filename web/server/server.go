@@ -202,6 +202,9 @@ func (s *Server) authEvent(ctx context.Context, ev auth.Event) {
 	if len(ev.Identity.Groups) > 0 {
 		details["Groups"] = slices.Clone(ev.Identity.Groups)
 	}
+	if len(ev.Identity.Claims) > 0 {
+		details["Claims"] = slices.Clone(ev.Identity.Claims)
+	}
 	if len(details) > 0 {
 		e.Details = details
 	}

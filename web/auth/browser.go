@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -114,6 +115,12 @@ func (p *Provider) handleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, err := p.up.login(ctx, q.Get("code"), l)
+	if errors.Is(err, errRequirements) {
+		p.event(ctx, r, Event{Type: EventDenied, Identity: id, Reason: "the sign-in does not satisfy the requirements"})
+		p.message(w, http.StatusForbidden, messagePage{Title: "Access denied",
+			Message: "This account may not sign in here."})
+		return
+	}
 	if err != nil {
 		p.log.Warn("a sign-in could not be verified", "err", err)
 		p.event(ctx, r, Event{Type: EventLoginFailed, Reason: err.Error()})

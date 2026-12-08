@@ -68,6 +68,7 @@ func resolveWebSettings(cfg *config.Config) (ws webSettings, on bool, bad []stri
 		Scopes:               splitList(get(cfg, "AUDITD_WEB_OIDC_SCOPES")),
 		UsernameClaim:        get(cfg, "AUDITD_WEB_OIDC_USERNAME_CLAIM"),
 		GroupsClaim:          get(cfg, "AUDITD_WEB_OIDC_GROUPS_CLAIM"),
+		Requirements:         get(cfg, "AUDITD_WEB_OIDC_REQUIREMENTS"),
 		AllowedUsers:         splitList(get(cfg, "AUDITD_WEB_ALLOWED_USERS")),
 		AllowedGroups:        splitList(get(cfg, "AUDITD_WEB_ALLOWED_GROUPS")),
 		SessionLifetime:      dur("AUDITD_WEB_SESSION_LIFETIME", 8*time.Hour),

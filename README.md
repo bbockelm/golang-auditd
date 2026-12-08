@@ -475,12 +475,18 @@ Nobody anonymous. A browser signs in at the configured OpenID provider (authoriz
 
 Only identities in `AUDITD_WEB_ALLOWED_USERS`, or members of a group in `AUDITD_WEB_ALLOWED_GROUPS` (read from the `AUDITD_WEB_OIDC_GROUPS_CLAIM` claim), get in; anyone else gets 403. The policy is checked at sign-in, on every request, and on every token refresh.
 
+A sign-in's claims are the ID token's, plus userinfo's where the ID token lacks one. The username is the `AUDITD_WEB_OIDC_USERNAME_CLAIM` claim, and a sign-in without it is refused. `AUDITD_WEB_OIDC_REQUIREMENTS` is a ClassAd expression over the claims, as `HTTP_API_OAUTH2_REQUIREMENTS` is for the HTCondor API server; with it set, only a sign-in for which it is true gets in. A claim the provider did not send is `UNDEFINED`, which refuses. For example, CILogon sign-ins from UW–Madison only:
+
+```conf
+AUDITD_WEB_OIDC_REQUIREMENTS = idp == "https://login.wisc.edu/idp/shibboleth"
+```
+
 Every use is recorded in auditd's own audit journal as an application event, so the audit trail's readers are themselves audited (collect auditd's journal as a static source to keep these in the HTCondorDB too):
 
 | `Type` | When |
 |---|---|
-| `app.auditd.web.login`, `app.auditd.web.logout` | A browser signs in or out. |
-| `app.auditd.web.denied` | An identity the policy does not admit is refused (sign-in, request, or token refresh). |
+| `app.auditd.web.login`, `app.auditd.web.logout` | A browser signs in or out. A sign-in's `Details` hold the user's `Groups` and the names of the `Claims` the provider sent (not their values). |
+| `app.auditd.web.denied` | An identity the policy or the requirements do not admit is refused (sign-in, request, or token refresh). |
 | `app.auditd.web.login_failed` | A sign-in at the provider did not complete. |
 | `app.auditd.web.view` | A page of the web interface is opened (`Subject` is the page). |
 | `app.auditd.web.query` | An API request (`Subject` is the endpoint; `Details` hold the parameters, the status and the time taken). |
@@ -513,8 +519,9 @@ Read at startup.
 | `AUDITD_WEB_OIDC_CLIENT_ID` | required | auditd's client at the provider. |
 | `AUDITD_WEB_OIDC_CLIENT_SECRET_FILE` | required | A file holding the client secret. Refused when other users can read it. |
 | `AUDITD_WEB_OIDC_SCOPES` | `openid profile email` | Scopes requested at the provider. |
-| `AUDITD_WEB_OIDC_USERNAME_CLAIM` | `preferred_username` | The claim that names a user (then `email`, then `sub`). `AUDITD_WEB_ALLOWED_USERS` matches it. |
+| `AUDITD_WEB_OIDC_USERNAME_CLAIM` | `preferred_username` | The claim that names a user. A sign-in without it is refused. `AUDITD_WEB_ALLOWED_USERS` matches it. |
 | `AUDITD_WEB_OIDC_GROUPS_CLAIM` | `groups` | The claim holding a user's groups, from the ID token or else userinfo. |
+| `AUDITD_WEB_OIDC_REQUIREMENTS` | | A ClassAd expression over the sign-in's claims that must be true for anyone to get in. A malformed one stops auditd at startup. |
 | `AUDITD_WEB_ALLOWED_USERS` | | User names that may get in (comma or space separated; case is ignored). |
 | `AUDITD_WEB_ALLOWED_GROUPS` | | Groups whose members may get in (exact). With neither set, auditd does not start. |
 | `AUDITD_WEB_SESSION_LIFETIME` | `8h` | How long a browser session lasts. |
