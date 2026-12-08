@@ -31,6 +31,7 @@ import (
 	"github.com/htcondor/golang-htcondor/audit"
 
 	"github.com/bbockelm/golang-auditd/ingest"
+	"github.com/bbockelm/golang-auditd/internal/backoff"
 	"github.com/bbockelm/golang-auditd/store"
 )
 
@@ -111,6 +112,7 @@ func New(cfg Config) (*Rollup, error) {
 func (r *Rollup) Run(ctx context.Context) {
 	t := time.NewTimer(0)
 	defer t.Stop()
+	retry := time.Duration(0)
 	for {
 		select {
 		case <-ctx.Done():
@@ -120,11 +122,15 @@ func (r *Rollup) Run(ctx context.Context) {
 		rep, err := r.Once(ctx)
 		switch {
 		case err != nil && ctx.Err() == nil:
-			r.log.Error("summary rollup failed; retrying next interval", "err", err)
+			retry = backoff.Next(retry, r.cfg.Interval)
+			r.log.Error("summary rollup failed; retrying", "err", err, "retry_in", retry)
+			t.Reset(retry)
+			continue
 		case rep.Recomputed > 0 || rep.Skipped > 0:
 			r.log.Info("summary rollup", "recomputed", rep.Recomputed, "pending", rep.Pending, "skipped", rep.Skipped,
 				"expired_rows", rep.Expired)
 		}
+		retry = 0
 		t.Reset(r.cfg.Interval)
 	}
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/PelicanPlatform/classad/dbrpc"
 
 	"github.com/bbockelm/golang-auditd/collect"
+	"github.com/bbockelm/golang-auditd/internal/backoff"
 	"github.com/bbockelm/golang-auditd/store"
 )
 
@@ -85,6 +86,7 @@ func (s *Service) EnsureTables(ctx context.Context) error {
 func (s *Service) Run(ctx context.Context) {
 	t := time.NewTimer(0)
 	defer t.Stop()
+	retry := time.Duration(0)
 	for {
 		select {
 		case <-ctx.Done():
@@ -94,10 +96,14 @@ func (s *Service) Run(ctx context.Context) {
 		rep, err := s.Once(ctx)
 		switch {
 		case err != nil && ctx.Err() == nil:
-			s.log.Error("inventory snapshot failed; retrying next interval", "err", err)
+			retry = backoff.Next(retry, s.cfg.Interval)
+			s.log.Error("inventory snapshot failed; retrying", "err", err, "retry_in", retry)
+			t.Reset(retry)
+			continue
 		case len(rep.Changes) > 0:
 			s.log.Info("inventory", "daemons", rep.Daemons, "changes", len(rep.Changes))
 		}
+		retry = 0
 		t.Reset(s.cfg.Interval)
 	}
 }
