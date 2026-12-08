@@ -9,6 +9,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 
 	"github.com/bbockelm/golang-auditd/query"
@@ -19,9 +20,13 @@ type Querier interface {
 	FailedAuth(context.Context, query.FailedAuthRequest) (*query.FailedAuthResult, error)
 	FailedAuthTrend(context.Context, query.FailedAuthTrendRequest) (*query.FailedAuthTrendResult, error)
 	Session(context.Context, query.SessionRequest) (*query.SessionResult, error)
+	Sessions(context.Context, query.SessionsRequest) (*query.SessionsResult, error)
 	Credential(context.Context, query.CredentialRequest) (*query.CredentialResult, error)
+	Credentials(context.Context, query.CredentialsRequest) (*query.CredentialsResult, error)
 	Sources(context.Context) (*query.SourcesResult, error)
 	Search(context.Context, query.SearchRequest) (*query.SearchResult, error)
+	Events(context.Context, query.EventsRequest) (*query.EventsResult, error)
+	Record(context.Context, query.RecordRequest) (*query.RecordResult, error)
 	Peers(context.Context, query.PeersRequest) (*query.PeersResult, error)
 	Identities(context.Context, query.IdentitiesRequest) (*query.IdentitiesResult, error)
 	Actors(context.Context, query.ActorsRequest) (*query.ActorsResult, error)
@@ -94,11 +99,22 @@ var Endpoints = []Endpoint{
 			"(peers, daemons, resumptions, how it ended). ref is the SessionRef the records carry. The records "+
 			"are empty once the raw archive has expired them; the summary is kept longer."+basisNote,
 		[]string{"ref"}, Querier.Session),
+	endpoint("sessions", "sessions", "Sessions",
+		"Security sessions active in a window, latest first: identity, the peer that created each, peers, daemons, "+
+			"resumptions and how it ended. identity, peer (created from or seen from the host) and daemon (a source "+
+			"whose name contains the text) narrow it. Each sessionRef is what the session tool takes."+
+			windowNote+basisNote,
+		nil, Querier.Sessions),
 	endpoint("credential", "credential", "Credential use",
 		"Where a credential was used: a token's jti, a certificate's SHA-256 fingerprint (colons allowed), or a "+
 			"CredKey (jti:..., cert:..., key:<issuer>#<kid>). Gives uses, hosts, daemons, users, first and last "+
 			"seen; from raw records also a breakdown by daemon, type and outcome."+windowNote+basisNote,
 		[]string{"id"}, Querier.Credential),
+	endpoint("credentials", "credentials", "Credentials",
+		"Tokens and certificates used in a window, latest use first, by CredKey: issuer, subject, uses, failures, "+
+			"first and last, and the hosts, daemons and identities they were used at. identity and issuer narrow it. "+
+			"Each credKey is what the credential tool takes."+windowNote+basisNote,
+		nil, Querier.Credentials),
 	noRequest("sources", "sources", "Audit sources",
 		"The daemons whose audit journals are collected: state (following, catching_up, error, ...), lag, "+
 			"last error, counts of records, gaps and chain breaks."+basisNote,
@@ -109,6 +125,20 @@ var Endpoints = []Endpoint{
 			"types (for example auth.attempt, authz.denied, app.*). supported is false, with a message, when "+
 			"the HTCondorDB cannot search text."+basisNote,
 		[]string{"query"}, Querier.Search),
+	endpoint("events", "events", "Audit events",
+		fmt.Sprintf("Raw audit records, newest first, a page at a time (at most %d a page). Filters that must all "+
+			"hold: type (a prefix of the record type: auth., app., session.created), outcome (any of those listed), "+
+			"host, source, subsys, identity, peer, actor, onBehalfOf, session (a SessionRef), credential (a jti, "+
+			"certificate fingerprint or CredKey) and text (a full-text query, as search takes it). Each record "+
+			"carries the attributes a listing shows; the record tool returns one whole, by its source, streamId "+
+			"and seq (or checkKey). Reads raw records only, so the window reaches back as far as the raw archive "+
+			"does.", query.MaxRecordLimit)+basisNote,
+		nil, Querier.Events),
+	endpoint("record", "record", "Audit record",
+		"One row of the raw audit archive with every attribute it has (Details and Credential included): a "+
+			"record by source, stream and seq, or a check row (audit.gap, audit.chain_break, ...) by source, "+
+			"stream and checkKey. record is absent when the archive no longer holds it."+basisNote,
+		[]string{"source", "stream"}, Querier.Record),
 	endpoint("peers", "peers", "Peer hosts",
 		"Per peer host: records, failures, denials, first and last seen, counts by type, outcome and reason, "+
 			"and the identities seen from it; most failures and denials first."+windowNote+basisNote,

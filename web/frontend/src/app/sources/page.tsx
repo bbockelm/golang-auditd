@@ -4,6 +4,7 @@ import { useAPI } from '@/lib/api';
 import type { SourcesResult } from '@/lib/types';
 import { formatAgo, formatCount, fromSeconds, str } from '@/lib/format';
 import { BasisNote } from '@/components/Basis';
+import { EventsLink } from '@/components/Links';
 import { PageHeader } from '@/components/Shell';
 import { Empty, ErrorBox, Loading } from '@/components/States';
 import { Table, Td, Th } from '@/components/Table';
@@ -41,13 +42,22 @@ export default function Sources() {
           <tbody>
             {rows.map((s) => (
               <tr key={str(s.Source)}>
-                <Td mono>{str(s.Source)}</Td>
+                <Td mono>
+                  <EventsLink filter={{ source: str(s.Source) }} title={`Records of ${str(s.Source)}`}>
+                    {str(s.Source)}
+                  </EventsLink>
+                </Td>
                 <Td>
                   {str(s.State) === 'following' ? '✓ ' : '! '}
                   {str(s.State)}
-                  {s.DuplicateOf ? ` (of ${str(s.DuplicateOf)})` : ''}
+                  {s.DuplicateOf ? (
+                    <>
+                      {' '}
+                      (of <EventsLink filter={{ source: str(s.DuplicateOf) }}>{str(s.DuplicateOf)}</EventsLink>)
+                    </>
+                  ) : null}
                 </Td>
-                <Td>{str(s.Host)}</Td>
+                <Td>{str(s.Host) ? <EventsLink filter={{ host: str(s.Host) }}>{str(s.Host)}</EventsLink> : '—'}</Td>
                 <Td>{str(s.Subsys)}</Td>
                 <Td num>{formatCount(Number(s.LagRecords ?? 0))}</Td>
                 <Td num>{formatCount(Number(s.Records ?? 0))}</Td>

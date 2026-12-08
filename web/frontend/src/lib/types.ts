@@ -128,6 +128,26 @@ export interface SearchResult extends PageInfo {
   records: AuditRecord[] | null;
 }
 
+export interface EventsResult extends PageInfo {
+  basis: Basis;
+  records: AuditRecord[] | null;
+}
+
+export interface RecordResult {
+  basis: Basis;
+  record?: AuditRecord;
+}
+
+export interface SessionsResult extends PageInfo {
+  basis: Basis;
+  sessions: SessionRow[] | null;
+}
+
+export interface CredentialsResult extends PageInfo {
+  basis: Basis;
+  credentials: CredentialRow[] | null;
+}
+
 export interface PeerRow extends Totals {
   peerHost: string;
   counts: Count[] | null;
@@ -184,6 +204,7 @@ export interface Daemon {
   cedarVersion?: string;
   classAdVersion?: string;
   auditStream: boolean;
+  auditStreamId?: string;
   present: boolean;
   firstSeen: number; // Unix seconds
   lastSeen: number;
@@ -210,6 +231,7 @@ export interface CoverageRow {
   source?: string;
   state?: string;
   lastError?: string;
+  matchedBy?: 'address' | 'stream';
 }
 
 export interface CoverageResult {
@@ -217,6 +239,8 @@ export interface CoverageResult {
   daemons: number;
   following: number;
   gaps: CoverageRow[] | null;
+  // The source matched to each present daemon with a stream, by daemon key.
+  sources?: Record<string, string> | null;
 }
 
 export interface InventoryChange {

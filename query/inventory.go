@@ -127,13 +127,21 @@ func (q *Querier) Versions(ctx context.Context, req VersionsRequest) (*VersionsR
 type CoverageRow struct {
 	Daemon inventory.Daemon `json:"daemon"`
 	// Reason: "no_stream" (the daemon publishes no AuditStreamId; a C++ daemon serves no
-	// AUDIT_READ), "no_source" (it publishes one, and auditd follows no source at its address),
-	// or "not_live" (the source is not following: State and LastError say why).
+	// AUDIT_READ), "no_source" (it publishes one, and no source is at its address or reads its
+	// stream), or "not_live" (the source is not following: State and LastError say why).
 	Reason    string `json:"reason"`
 	Source    string `json:"source,omitempty"`
 	State     string `json:"state,omitempty"`
 	LastError string `json:"lastError,omitempty"`
+	// MatchedBy is how the source was matched to the daemon: "address" or "stream".
+	MatchedBy string `json:"matchedBy,omitempty"`
 }
+
+// How Coverage matched a source to a daemon.
+const (
+	MatchAddress = "address"
+	MatchStream  = "stream"
+)
 
 // Coverage reasons.
 const (
@@ -149,10 +157,16 @@ type CoverageResult struct {
 	Daemons   int           `json:"daemons"`
 	Following int           `json:"following"`
 	Gaps      []CoverageRow `json:"gaps"`
+	// Sources names, by daemon key, the source matched to each present daemon with a stream,
+	// whether or not it is following.
+	Sources map[string]string `json:"sources"`
 }
 
 // Coverage compares the inventory with audit_sources: daemons with no audit stream, and daemons
-// with a stream that no live source follows. A source is matched to a daemon by address.
+// with a stream that no live source follows. A source is matched to a daemon by address, else by
+// stream: the daemon's AuditStreamId is the stream the source's cursor reads. A static source is
+// often listed at an address its daemon's ad does not give (a Kubernetes Service in front of a
+// pod), and is matched by stream.
 func (q *Querier) Coverage(ctx context.Context) (*CoverageResult, error) {
 	all, err := q.daemons(ctx)
 	if err != nil {
@@ -163,12 +177,25 @@ func (q *Querier) Coverage(ctx context.Context) (*CoverageResult, error) {
 		return nil, err
 	}
 	byAddr := map[string]*classad.ClassAd{}
+	byStream := map[string]*classad.ClassAd{}
+	byName := map[string]*classad.ClassAd{}
 	for _, s := range srcs {
+		if n, _ := s.EvaluateAttrString(ingest.AttrSource); n != "" {
+			byName[n] = s
+		}
 		if a, _ := s.EvaluateAttrString(store.AttrAddress); a != "" {
 			byAddr[hostcheck.Endpoint(a)] = s
 		}
+		// A duplicate names the stream another source owns; the owner is the match.
+		if st, _ := s.EvaluateAttrString(store.AttrState); st == store.StateDuplicate {
+			continue
+		}
+		if id, _ := s.EvaluateAttrString(store.AttrStreamID); id != "" {
+			byStream[id] = s
+		}
 	}
-	res := &CoverageResult{Basis: Basis{Source: SourceTable, Table: store.TableInventory}, Gaps: []CoverageRow{}}
+	res := &CoverageResult{Basis: Basis{Source: SourceTable, Table: store.TableInventory}, Gaps: []CoverageRow{},
+		Sources: map[string]string{}}
 	for _, d := range all {
 		if !d.Present {
 			continue
@@ -178,13 +205,31 @@ func (q *Querier) Coverage(ctx context.Context) (*CoverageResult, error) {
 			res.Gaps = append(res.Gaps, CoverageRow{Daemon: d, Reason: CoverageNoStream})
 			continue
 		}
-		src := byAddr[hostcheck.Endpoint(d.MyAddress)]
-		if src == nil || d.MyAddress == "" {
+		var src *classad.ClassAd
+		matched := MatchAddress
+		if d.MyAddress != "" {
+			src = byAddr[hostcheck.Endpoint(d.MyAddress)]
+		}
+		if src == nil && d.AuditStreamID != "" {
+			src, matched = byStream[d.AuditStreamID], MatchStream
+		}
+		// A source at the daemon's address whose stream another source owns: the owner reads
+		// the daemon's journal.
+		if src != nil {
+			if st, _ := src.EvaluateAttrString(store.AttrState); st == store.StateDuplicate {
+				of, _ := src.EvaluateAttrString(store.AttrDuplicateOf)
+				if owner := byName[of]; owner != nil {
+					src, matched = owner, MatchStream
+				}
+			}
+		}
+		if src == nil {
 			res.Gaps = append(res.Gaps, CoverageRow{Daemon: d, Reason: CoverageNoSource})
 			continue
 		}
-		row := CoverageRow{Daemon: d, Reason: CoverageNotLive}
+		row := CoverageRow{Daemon: d, Reason: CoverageNotLive, MatchedBy: matched}
 		row.Source, _ = src.EvaluateAttrString(ingest.AttrSource)
+		res.Sources[d.Key] = row.Source
 		row.State, _ = src.EvaluateAttrString(store.AttrState)
 		row.LastError, _ = src.EvaluateAttrString(store.AttrLastError)
 		if row.State == store.StateFollowing || row.State == store.StateCatchingUp {

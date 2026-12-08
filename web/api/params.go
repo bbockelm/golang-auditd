@@ -55,7 +55,19 @@ var paramDocs = map[string]string{
 	"filter":     "Inventory filter terms, all of which must hold: condor<24.0.5, condor:24.0, go>=v0.30, os:el8, arch=aarch64, subsys=schedd, or a word.",
 	"absent":     "Include daemons no longer in the collector.",
 	"kind":       "Only changes of this kind: appear, disappear, version or os.",
-	"daemon":     "Only daemons whose key contains this text.",
+	"daemon":     "Only daemons whose name contains this text, ignoring case: an inventory key for changes, an audit source for sessions.",
+	"type":       "Only records whose type starts with this: auth., app., session.created (a trailing * is ignored).",
+	"outcome":    "Only records with one of these outcomes: success, failure, denied. Repeat the parameter or separate with commas.",
+	"host":       "Only records of daemons on this host.",
+	"source":     "An audit source, as audit_sources names it: SCHEDD/ap1.example.org, or a static source's name.",
+	"subsys":     "Only records of daemons of this subsystem: SCHEDD, STARTD, COLLECTOR, ...",
+	"session":    "Only records of this session (its SessionRef).",
+	"credential": "Only records of this credential: a token's jti, a certificate's SHA-256 fingerprint, or a CredKey.",
+	"text":       "Words that must all match in some string attribute: word, prefix*, \"a phrase\", -excluded.",
+	"issuer":     "Only credentials from this issuer.",
+	"stream":     "The record's StreamId.",
+	"seq":        "The record's Seq.",
+	"checkKey":   "A check row's CheckKey, in place of seq.",
 }
 
 var paramEnums = map[string][]string{

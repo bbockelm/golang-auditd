@@ -9,13 +9,15 @@ import { BasisNote } from '@/components/Basis';
 import { Button, Select, TextField, Toolbar, windows } from '@/components/Controls';
 import { PageHeader, Section } from '@/components/Shell';
 import { Empty, ErrorBox, Loading } from '@/components/States';
-import { NameList, Table, Td, Th } from '@/components/Table';
+import { A, EventsLink, NameLinks } from '@/components/Links';
+import { Table, Td, Th } from '@/components/Table';
+import { credentialsHref, eventsHref, identityHref } from '@/lib/links';
 
 export default function Credential() {
   const params = useSearchParams();
   const router = useRouter();
   const id = params.get('id') ?? '';
-  const [since, setSince] = useState('30d');
+  const [since, setSince] = useState(params.get('since') ?? '30d');
   const res = useAPI<CredentialResult>(id ? 'credential' : null, { id, since });
   const s = res.data?.summary;
   return (
@@ -39,12 +41,13 @@ export default function Credential() {
             <dt className="text-ink-500">CredKey</dt>
             <dd className="font-mono text-xs break-all">{s.credKey}</dd>
             <dt className="text-ink-500">Issuer</dt>
-            <dd>{s.issuer || '—'}</dd>
+            <dd>{s.issuer ? <A href={credentialsHref({ issuer: s.issuer, since })}>{s.issuer}</A> : '—'}</dd>
             <dt className="text-ink-500">Subject</dt>
             <dd>{s.subject || s.certSubject || '—'}</dd>
             <dt className="text-ink-500">Uses</dt>
             <dd>
-              {formatCount(s.records)} ({formatCount(s.failures)} failures, {formatCount(s.denials)} denials)
+              <EventsLink filter={{ credential: s.credKey, since }}>{formatCount(s.records)}</EventsLink> ({formatCount(s.failures)}{' '}
+              failures, {formatCount(s.denials)} denials)
             </dd>
             <dt className="text-ink-500">First and last</dt>
             <dd>
@@ -52,15 +55,15 @@ export default function Credential() {
             </dd>
             <dt className="text-ink-500">Hosts</dt>
             <dd>
-              <NameList names={s.hosts} />
+              <NameLinks names={s.hosts} href={(h) => eventsHref({ host: h, credential: s.credKey, since })} />
             </dd>
             <dt className="text-ink-500">Daemons</dt>
             <dd>
-              <NameList names={s.daemons} />
+              <NameLinks names={s.daemons} href={(d) => eventsHref({ source: d, credential: s.credKey, since })} />
             </dd>
             <dt className="text-ink-500">Users</dt>
             <dd>
-              <NameList names={s.users} />
+              <NameLinks names={s.users} href={(u) => identityHref(u, since)} />
             </dd>
           </dl>
         </Section>
@@ -82,9 +85,15 @@ export default function Credential() {
               {(res.data?.uses ?? []).map((u, i) => (
                 <tr key={i}>
                   <Td>
-                    {u.Subsys} {u.DaemonName || u.Host}
+                    <EventsLink filter={{ host: u.Host, subsys: u.Subsys, credential: s?.credKey || id, since }}>
+                      {u.Subsys} {u.DaemonName || u.Host}
+                    </EventsLink>
                   </Td>
-                  <Td mono>{u.Type}</Td>
+                  <Td mono>
+                    <EventsLink filter={{ type: u.Type, outcome: u.Outcome, host: u.Host, credential: s?.credKey || id, since }}>
+                      {u.Type}
+                    </EventsLink>
+                  </Td>
                   <Td>{u.Outcome}</Td>
                   <Td num>{formatCount(u.Count)}</Td>
                   <Td>{formatTime(parseTime(u.First))}</Td>

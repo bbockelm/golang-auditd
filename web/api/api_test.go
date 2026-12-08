@@ -85,8 +85,20 @@ func (f *fakeQuerier) FailedAuthTrend(ctx context.Context, r query.FailedAuthTre
 func (f *fakeQuerier) Session(ctx context.Context, r query.SessionRequest) (*query.SessionResult, error) {
 	return ans(ctx, f, r, func(b query.Basis) *query.SessionResult { return &query.SessionResult{Basis: b} })
 }
+func (f *fakeQuerier) Sessions(ctx context.Context, r query.SessionsRequest) (*query.SessionsResult, error) {
+	return ans(ctx, f, r, func(b query.Basis) *query.SessionsResult { return &query.SessionsResult{Basis: b} })
+}
 func (f *fakeQuerier) Credential(ctx context.Context, r query.CredentialRequest) (*query.CredentialResult, error) {
 	return ans(ctx, f, r, func(b query.Basis) *query.CredentialResult { return &query.CredentialResult{Basis: b} })
+}
+func (f *fakeQuerier) Credentials(ctx context.Context, r query.CredentialsRequest) (*query.CredentialsResult, error) {
+	return ans(ctx, f, r, func(b query.Basis) *query.CredentialsResult { return &query.CredentialsResult{Basis: b} })
+}
+func (f *fakeQuerier) Events(ctx context.Context, r query.EventsRequest) (*query.EventsResult, error) {
+	return ans(ctx, f, r, func(b query.Basis) *query.EventsResult { return &query.EventsResult{Basis: b} })
+}
+func (f *fakeQuerier) Record(ctx context.Context, r query.RecordRequest) (*query.RecordResult, error) {
+	return ans(ctx, f, r, func(b query.Basis) *query.RecordResult { return &query.RecordResult{Basis: b} })
 }
 func (f *fakeQuerier) Sources(ctx context.Context) (*query.SourcesResult, error) {
 	return ans(ctx, f, nil, func(b query.Basis) *query.SourcesResult { return &query.SourcesResult{Basis: b} })
@@ -171,10 +183,20 @@ func TestEndpoints(t *testing.T) {
 		{"failed-auth-trend?since=2027-05-01T00:00:00Z&until=1d&bucket=day", query.FailedAuthTrendRequest{
 			Window: query.Window{Since: time.Date(2027, 5, 1, 0, 0, 0, 0, time.UTC), Until: now.Add(-day)}, Bucket: "day"}},
 		{"session?ref=sr-1", query.SessionRequest{Ref: "sr-1"}},
+		{"sessions?since=24h&identity=alice@pool&peer=ap1&daemon=schedd&limit=20", query.SessionsRequest{
+			Window: query.Window{Since: now.Add(-day)}, Identity: "alice@pool", Peer: "ap1", Daemon: "schedd", Page: query.Page{Limit: 20}}},
 		{"credential?id=jti:abc&since=7d", query.CredentialRequest{Window: query.Window{Since: now.Add(-7 * day)}, ID: "jti:abc"}},
+		{"credentials?since=7d&identity=alice@pool&issuer=https://issuer.example", query.CredentialsRequest{
+			Window: query.Window{Since: now.Add(-7 * day)}, Identity: "alice@pool", Issuer: "https://issuer.example"}},
 		{"sources", nil},
 		{"search?query=alice+-bob&field=identity&types=auth.attempt,authz.denied&types=app.x", query.SearchRequest{
 			Query: "alice -bob", Field: "identity", Types: []string{"auth.attempt", "authz.denied", "app.x"}}},
+		{"events?since=1h&type=auth.&outcome=failure,denied&host=ap1&source=SCHEDD/ap1&subsys=SCHEDD&identity=alice&peer=ep1" +
+			"&actor=api&onBehalfOf=bob&session=sr-1&credential=jti:abc&text=token&limit=50&cursor=123", query.EventsRequest{
+			Window: query.Window{Since: now.Add(-time.Hour)}, Type: "auth.", Outcome: []string{"failure", "denied"}, Host: "ap1",
+			Source: "SCHEDD/ap1", Subsys: "SCHEDD", Identity: "alice", Peer: "ep1", Actor: "api", OnBehalfOf: "bob",
+			Session: "sr-1", Credential: "jti:abc", Text: "token", Page: query.Page{Limit: 50, Cursor: "123"}}},
+		{"record?source=SCHEDD/ap1&stream=s1&seq=42", query.RecordRequest{Source: "SCHEDD/ap1", Stream: "s1", Seq: 42}},
 		{"peers?peer=ap1.example.org&since=0", query.PeersRequest{Peer: "ap1.example.org"}},
 		{"identities?identity=alice@pool", query.IdentitiesRequest{Identity: "alice@pool"}},
 		{"actors?actor=api&onBehalfOf=alice", query.ActorsRequest{Actor: "api", OnBehalfOf: "alice"}},
@@ -213,19 +235,21 @@ func TestErrors(t *testing.T) {
 	f := &fakeQuerier{}
 	srv, calls := newAPI(t, f, RunnerOptions{})
 	for path, want := range map[string]int{
-		"failed-auth?color=red":         http.StatusBadRequest, // unknown parameter
-		"failed-auth?by=host":           http.StatusBadRequest, // outside the enum
-		"failed-auth?by=peer&by=user":   http.StatusBadRequest, // twice
-		"failed-auth?limit=-1":          http.StatusBadRequest,
-		"failed-auth?since=yesterday":   http.StatusBadRequest,
-		"failed-auth?since=999999999w":  http.StatusBadRequest,
-		"versions?absent=maybe":         http.StatusBadRequest,
-		"session":                       http.StatusBadRequest, // ref is required
-		"session?ref=":                  http.StatusBadRequest,
-		"search?field=all":              http.StatusBadRequest, // query is required
-		"sources?since=1h":              http.StatusBadRequest, // takes nothing
-		"no-such-endpoint":              http.StatusNotFound,
-		"failed-auth?mode=raw&since=1h": http.StatusOK,
+		"failed-auth?color=red":          http.StatusBadRequest, // unknown parameter
+		"failed-auth?by=host":            http.StatusBadRequest, // outside the enum
+		"failed-auth?by=peer&by=user":    http.StatusBadRequest, // twice
+		"failed-auth?limit=-1":           http.StatusBadRequest,
+		"failed-auth?since=yesterday":    http.StatusBadRequest,
+		"failed-auth?since=999999999w":   http.StatusBadRequest,
+		"versions?absent=maybe":          http.StatusBadRequest,
+		"session":                        http.StatusBadRequest, // ref is required
+		"session?ref=":                   http.StatusBadRequest,
+		"search?field=all":               http.StatusBadRequest, // query is required
+		"record?source=SCHEDD/ap1":       http.StatusBadRequest, // stream is required
+		"record?source=a&stream=s&seq=x": http.StatusBadRequest,
+		"sources?since=1h":               http.StatusBadRequest, // takes nothing
+		"no-such-endpoint":               http.StatusNotFound,
+		"failed-auth?mode=raw&since=1h":  http.StatusOK,
 	} {
 		if status, body := get(t, srv, Prefix+path); status != want {
 			t.Errorf("%s: %d %v, want %d", path, status, body, want)

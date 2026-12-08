@@ -9,7 +9,8 @@ import { Button, TextField, Toolbar } from '@/components/Controls';
 import { RecordTable } from '@/components/Records';
 import { PageHeader, Section } from '@/components/Shell';
 import { Empty, ErrorBox, Loading } from '@/components/States';
-import { NameList } from '@/components/Table';
+import { EventsLink, IdentityLink, NameLinks } from '@/components/Links';
+import { eventsHref } from '@/lib/links';
 
 export default function Session() {
   const params = useSearchParams();
@@ -34,9 +35,11 @@ export default function Session() {
         <Section title="Summary">
           <dl className="grid grid-cols-1 gap-x-6 gap-y-1 text-sm sm:grid-cols-[max-content_1fr]">
             <dt className="text-ink-500">Identity</dt>
-            <dd>{s.identity || '—'}</dd>
+            <dd>
+              <IdentityLink id={s.identity} />
+            </dd>
             <dt className="text-ink-500">Created from</dt>
-            <dd>{s.creatingPeer || '—'}</dd>
+            <dd>{s.creatingPeer ? <EventsLink filter={{ peer: s.creatingPeer, session: ref, since: '0' }}>{s.creatingPeer}</EventsLink> : '—'}</dd>
             <dt className="text-ink-500">First and last seen</dt>
             <dd>
               {formatTime(fromNanos(s.first))} → {formatTime(fromNanos(s.last))}
@@ -47,11 +50,11 @@ export default function Session() {
             </dd>
             <dt className="text-ink-500">Peers</dt>
             <dd>
-              <NameList names={s.peers} />
+              <NameLinks names={s.peers} href={(p) => eventsHref({ peer: p, session: ref, since: '0' })} />
             </dd>
             <dt className="text-ink-500">Daemons</dt>
             <dd>
-              <NameList names={s.daemons} />
+              <NameLinks names={s.daemons} href={(d) => eventsHref({ source: d, session: ref, since: '0' })} />
             </dd>
             <dt className="text-ink-500">Resumptions</dt>
             <dd>
@@ -63,7 +66,7 @@ export default function Session() {
               <>
                 <dt className="text-ink-500">Resumed elsewhere</dt>
                 <dd>
-                  ! from <NameList names={s.elsewherePeers} />
+                  ! from <NameLinks names={s.elsewherePeers} href={(p) => eventsHref({ peer: p, session: ref, since: '0' })} />
                 </dd>
               </>
             )}
@@ -72,8 +75,8 @@ export default function Session() {
       )}
       {res.data &&
         ((res.data.records ?? []).length > 0 ? (
-          <Section title="Timeline">
-            <RecordTable records={res.data.records ?? []} caption="The session's records" sessionLinks={false} />
+          <Section title="Timeline" aside={<EventsLink filter={{ session: ref, since: '0' }}>As events, newest first</EventsLink>}>
+            <RecordTable records={res.data.records ?? []} caption="The session's records" sessionLinks={false} whole />
           </Section>
         ) : (
           <Empty>

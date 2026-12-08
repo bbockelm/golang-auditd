@@ -48,6 +48,12 @@ func newQFix(t *testing.T) *qfix {
 
 func (f *qfix) add(at time.Time, attrs map[string]string) {
 	f.t.Helper()
+	f.addWith(at, attrs, nil)
+}
+
+// addWith adds a record with attrs, and then whatever edit does to it.
+func (f *qfix) addWith(at time.Time, attrs map[string]string, edit func(*classad.ClassAd)) {
+	f.t.Helper()
 	f.seq++
 	ad := classad.New()
 	ad.InsertAttrString(audit.AttrStreamID, "s")
@@ -59,6 +65,9 @@ func (f *qfix) add(at time.Time, attrs map[string]string) {
 	ad.InsertAttrString(audit.AttrOutcome, "success")
 	for k, v := range attrs {
 		ad.InsertAttrString(k, v)
+	}
+	if edit != nil {
+		edit(ad)
 	}
 	ingest.Derive(ad)
 	if err := f.st.Append(context.Background(), ad); err != nil {

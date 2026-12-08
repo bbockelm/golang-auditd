@@ -1,11 +1,12 @@
 'use client';
 
 import { useState } from 'react';
-import { useAPI } from '@/lib/api';
+import { useAPI, type Loaded } from '@/lib/api';
 import type { ChangesResult, CoverageResult, Daemon, VersionsResult } from '@/lib/types';
 import { formatCount, formatTime, fromSeconds } from '@/lib/format';
 import { gapReason } from '@/lib/labels';
 import { BasisNote } from '@/components/Basis';
+import { EventsLink } from '@/components/Links';
 import { Button, Select, TextField, Toolbar, windows } from '@/components/Controls';
 import { Pager } from '@/components/Pager';
 import { PageHeader, Section } from '@/components/Shell';
@@ -13,20 +14,22 @@ import { Empty, ErrorBox, Loading } from '@/components/States';
 import { Table, Td, Th } from '@/components/Table';
 
 export default function Inventory() {
+  const coverage = useAPI<CoverageResult>('coverage');
   return (
     <>
       <PageHeader title="Inventory">
         The pool&apos;s daemons as auditd last saw them in the collector: what version each runs, which are audited, and
         what changed.
       </PageHeader>
-      <Versions />
-      <Coverage />
+      <Versions sources={coverage.data?.sources ?? {}} />
+      <Coverage res={coverage} />
       <Changes />
     </>
   );
 }
 
-function Versions() {
+// sources is the source matched to each daemon, by daemon key (from coverage).
+function Versions({ sources }: { sources: Record<string, string> }) {
   const [filter, setFilter] = useState('');
   const [absent, setAbsent] = useState(false);
   const [cursors, setCursors] = useState(['']);
@@ -79,14 +82,18 @@ function Versions() {
                 </tbody>
               </Table>
             )}
-            {daemons.length === 0 ? <Empty>No daemon matches.</Empty> : <DaemonTable daemons={daemons} caption="Matching daemons" />}
+            {daemons.length === 0 ? (
+              <Empty>No daemon matches.</Empty>
+            ) : (
+              <DaemonTable daemons={daemons} sources={sources} caption="Matching daemons" />
+            )}
             <Pager cursors={cursors} setCursors={setCursors} next={res.data.next} total={res.data.total} shown={daemons.length} />
             {(res.data.unknown ?? []).length > 0 && (
               <details className="text-sm">
                 <summary className="cursor-pointer">
                   {(res.data.unknown ?? []).length} daemon(s) publish no version a filter term names
                 </summary>
-                <DaemonTable daemons={res.data.unknown ?? []} caption="Daemons the filter cannot judge" />
+                <DaemonTable daemons={res.data.unknown ?? []} sources={sources} caption="Daemons the filter cannot judge" />
               </details>
             )}
           </>
@@ -96,7 +103,7 @@ function Versions() {
   );
 }
 
-function DaemonTable({ daemons, caption }: { daemons: Daemon[]; caption: string }) {
+function DaemonTable({ daemons, sources, caption }: { daemons: Daemon[]; sources: Record<string, string>; caption: string }) {
   return (
     <Table caption={caption}>
       <thead>
@@ -112,8 +119,16 @@ function DaemonTable({ daemons, caption }: { daemons: Daemon[]; caption: string 
       <tbody>
         {daemons.map((d) => (
           <tr key={d.key}>
-            <Td mono>{d.key}</Td>
-            <Td>{d.machine}</Td>
+            <Td mono>
+              {sources[d.key] ? (
+                <EventsLink filter={{ source: sources[d.key] }} title={`Records of ${sources[d.key]}`}>
+                  {d.key}
+                </EventsLink>
+              ) : (
+                d.key
+              )}
+            </Td>
+            <Td>{d.machine ? <EventsLink filter={{ host: d.machine }}>{d.machine}</EventsLink> : '—'}</Td>
             <Td mono>
               {d.version}
               {d.go && d.golangHTCondorVersion ? ` (golang-htcondor ${d.golangHTCondorVersion})` : ''}
@@ -121,7 +136,7 @@ function DaemonTable({ daemons, caption }: { daemons: Daemon[]; caption: string 
             <Td>
               {d.os} {d.arch}
             </Td>
-            <Td>{d.auditStream ? '✓ yes' : 'no'}</Td>
+            <Td>{d.auditStream ? (sources[d.key] ? `✓ yes, as ${sources[d.key]}` : '✓ yes') : 'no'}</Td>
             <Td>{d.present ? formatTime(fromSeconds(d.lastSeen)) : `gone; last ${formatTime(fromSeconds(d.lastSeen))}`}</Td>
           </tr>
         ))}
@@ -130,8 +145,7 @@ function DaemonTable({ daemons, caption }: { daemons: Daemon[]; caption: string 
   );
 }
 
-function Coverage() {
-  const res = useAPI<CoverageResult>('coverage');
+function Coverage({ res }: { res: Loaded<CoverageResult> }) {
   const gaps = res.data?.gaps ?? [];
   return (
     <Section title="Coverage">
@@ -153,6 +167,7 @@ function Coverage() {
                     <Th>Daemon</Th>
                     <Th>Why</Th>
                     <Th>Source</Th>
+                    <Th>Matched by</Th>
                     <Th>State</Th>
                     <Th>Last error</Th>
                   </tr>
@@ -162,7 +177,8 @@ function Coverage() {
                     <tr key={g.daemon.key}>
                       <Td mono>{g.daemon.key}</Td>
                       <Td>{gapReason[g.reason] ?? g.reason}</Td>
-                      <Td mono>{g.source || '—'}</Td>
+                      <Td mono>{g.source ? <EventsLink filter={{ source: g.source }}>{g.source}</EventsLink> : '—'}</Td>
+                      <Td>{g.matchedBy || '—'}</Td>
                       <Td>{g.state || '—'}</Td>
                       <Td>{g.lastError || '—'}</Td>
                     </tr>
