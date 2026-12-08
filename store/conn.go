@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/PelicanPlatform/classad/dbrpc"
+	"github.com/htcondor/cedar/stream"
 )
 
 // Dialer opens a dbrpc client to the HTCondorDB. The returned func closes it.
@@ -84,6 +85,11 @@ const maxTimeouts = 3
 // the client, and the next call dials again; the server's refusal of one request does not, and
 // neither does one call running past its deadline (several in a row do), so one slow or refused
 // request never fails the calls sharing the client.
+//
+// A connection whose resumed CEDAR session the server could not decrypt
+// (stream.ErrResumedSessionRejected) is dialed again at once and fn run once more: the server
+// ran nothing on that connection, and cedar has dropped the session, so the new connection
+// authenticates afresh.
 func (c *Conn) Do(ctx context.Context, fn func(context.Context, *dbrpc.Client) error) error {
 	cctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
@@ -92,6 +98,13 @@ func (c *Conn) Do(ctx context.Context, fn func(context.Context, *dbrpc.Client) e
 		return err
 	}
 	err = fn(cctx, cl)
+	if errors.Is(err, stream.ErrResumedSessionRejected) && cctx.Err() == nil {
+		c.drop(cl)
+		if cl, err = c.client(cctx); err != nil {
+			return err
+		}
+		err = fn(cctx, cl)
+	}
 	switch {
 	case err == nil:
 		c.timeouts.Store(0)
