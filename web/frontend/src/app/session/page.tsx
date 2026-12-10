@@ -76,7 +76,13 @@ export default function Session() {
       {res.data &&
         ((res.data.records ?? []).length > 0 ? (
           <Section title="Timeline" aside={<EventsLink filter={{ session: ref, since: '0' }}>As events, newest first</EventsLink>}>
-            <RecordTable records={res.data.records ?? []} caption="The session's records" sessionLinks={false} whole />
+            <RecordTable
+              records={res.data.records ?? []}
+              caption="The session's records"
+              sessionLinks={false}
+              whole
+              arrival={{ key: 'time', dir: 'asc' }}
+            />
           </Section>
         ) : (
           <Empty>

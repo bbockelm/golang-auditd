@@ -84,11 +84,15 @@ const basisNote = " Every result carries a basis: whether it was read from raw r
 const windowNote = " A window with no start, one longer than 48 hours, or one reaching past the raw " +
 	"archive's retention is answered from daily summaries; a shorter one from raw records."
 
+const sortNote = " sort and order choose another order, applied to the whole result before it is paged."
+
+const timeOrderNote = " order=asc lists oldest first."
+
 // Endpoints is every endpoint, in the order the API documents them.
 var Endpoints = []Endpoint{
 	endpoint("failed-auth", "failed_auth", "Failed authentication",
 		"Failed security handshakes, failed authentication attempts and refused commands, counted by peer host "+
-			"(by=peer) or by identity (by=user), most failures first."+windowNote+basisNote,
+			"(by=peer) or by identity (by=user), most failures first."+sortNote+windowNote+basisNote,
 		nil, Querier.FailedAuth),
 	endpoint("failed-auth-trend", "failed_auth_trend", "Failed authentication over time",
 		"Failed handshakes, failed authentication attempts and refused commands per hour or per day, oldest "+
@@ -103,7 +107,7 @@ var Endpoints = []Endpoint{
 		"Security sessions active in a window, latest first: identity, the peer that created each, peers, daemons, "+
 			"resumptions and how it ended. identity, peer (created from or seen from the host) and daemon (a source "+
 			"whose name contains the text) narrow it. Each sessionRef is what the session tool takes."+
-			windowNote+basisNote,
+			sortNote+windowNote+basisNote,
 		nil, Querier.Sessions),
 	endpoint("credential", "credential", "Credential use",
 		"Where a credential was used: a token's jti, a certificate's SHA-256 fingerprint (colons allowed), or a "+
@@ -113,7 +117,8 @@ var Endpoints = []Endpoint{
 	endpoint("credentials", "credentials", "Credentials",
 		"Tokens and certificates used in a window, latest use first, by CredKey: issuer, subject, uses, failures, "+
 			"first and last, and the hosts, daemons and identities they were used at. identity and issuer narrow it. "+
-			"Each credKey is what the credential tool takes."+windowNote+basisNote,
+			"Each credKey is what the credential tool takes."+sortNote+" sort=failures counts failures and denials."+
+			windowNote+basisNote,
 		nil, Querier.Credentials),
 	noRequest("sources", "sources", "Audit sources",
 		"The daemons whose audit journals are collected: state (following, catching_up, error, ...), lag, "+
@@ -123,7 +128,7 @@ var Endpoints = []Endpoint{
 		"Full-text search of the raw audit records, newest first. query is words that must all match: word, "+
 			"prefix*, \"a phrase\", -excluded. field narrows the attributes searched; types narrows record "+
 			"types (for example auth.attempt, authz.denied, app.*). supported is false, with a message, when "+
-			"the HTCondorDB cannot search text."+basisNote,
+			"the HTCondorDB cannot search text."+timeOrderNote+basisNote,
 		[]string{"query"}, Querier.Search),
 	endpoint("events", "events", "Audit events",
 		fmt.Sprintf("Raw audit records, newest first, a page at a time (at most %d a page). Filters that must all "+
@@ -132,7 +137,7 @@ var Endpoints = []Endpoint{
 			"certificate fingerprint or CredKey) and text (a full-text query, as search takes it). Each record "+
 			"carries the attributes a listing shows; the record tool returns one whole, by its source, streamId "+
 			"and seq (or checkKey). Reads raw records only, so the window reaches back as far as the raw archive "+
-			"does.", query.MaxRecordLimit)+basisNote,
+			"does.", query.MaxRecordLimit)+timeOrderNote+basisNote,
 		nil, Querier.Events),
 	endpoint("record", "record", "Audit record",
 		"One row of the raw audit archive with every attribute it has (Details and Credential included): a "+
@@ -141,25 +146,27 @@ var Endpoints = []Endpoint{
 		[]string{"source", "stream"}, Querier.Record),
 	endpoint("peers", "peers", "Peer hosts",
 		"Per peer host: records, failures, denials, first and last seen, counts by type, outcome and reason, "+
-			"and the identities seen from it; most failures and denials first."+windowNote+basisNote,
+			"and the identities seen from it; most failures and denials first."+sortNote+windowNote+basisNote,
 		nil, Querier.Peers),
 	endpoint("identities", "identities", "Identities",
 		"Per identity (the record's user, else the identity authentication established): records, failures, "+
-			"denials, counts by type and outcome, and the peers and daemons it was seen at."+windowNote+basisNote,
+			"denials, counts by type and outcome, and the peers and daemons it was seen at; most failures and "+
+			"denials first."+sortNote+windowNote+basisNote,
 		nil, Querier.Identities),
 	endpoint("actors", "actors", "Actors",
 		"Application events (app.*) by who acted (actor), on whose behalf (onBehalfOf) and type: outcomes, "+
-			"targets, first and last; latest first."+windowNote+basisNote,
+			"targets, first and last; latest first."+sortNote+windowNote+basisNote,
 		nil, Querier.Actors),
 	endpoint("resumed-elsewhere", "resumed_elsewhere", "Sessions resumed elsewhere",
 		"Security sessions resumed from a host other than the one that created them, latest first."+
-			windowNote+basisNote,
+			sortNote+windowNote+basisNote,
 		nil, Querier.ResumedElsewhere),
 	endpoint("versions", "versions", "Daemon versions",
 		"Daemons in the pool inventory that match a filter, and counts by version. Filter terms must all hold: "+
 			"condor<24.0.5 (operators = != < <= > >=), condor:24.0 (a version prefix), go>=v0.30, cedar:0.7, "+
 			"classad<0.51, os:el8, arch=aarch64, subsys=schedd, type=scheduler, or a word matched against names, "+
-			"machines and addresses. Daemons that publish no version a term names are listed as unknown."+basisNote,
+			"machines and addresses. Daemons that publish no version a term names are listed as unknown. The "+
+			"daemons are listed by key."+sortNote+basisNote,
 		nil, Querier.Versions),
 	noRequest("coverage", "coverage", "Audit coverage",
 		"Present daemons whose audit trail is not collected: no_stream (the daemon publishes no audit stream), "+
@@ -167,7 +174,7 @@ var Endpoints = []Endpoint{
 		Querier.Coverage),
 	endpoint("changes", "changes", "Inventory changes",
 		"Changes to the pool inventory, newest first: daemons appearing and disappearing, and version and OS "+
-			"changes."+basisNote,
+			"changes."+timeOrderNote+basisNote,
 		nil, Querier.Changes),
 	endpoint("text-indexes", "text_indexes", "Text indexes",
 		"The audit archive's full-text indexes: which are present and which are missing (searches without "+

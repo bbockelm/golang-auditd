@@ -3,8 +3,9 @@
 import { useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useAPI } from '@/lib/api';
-import type { CredentialResult } from '@/lib/types';
+import type { CredentialResult, CredentialUse } from '@/lib/types';
 import { formatCount, formatTime, fromNanos, parseTime } from '@/lib/format';
+import { count, text, time, useClientSort, type SortSpec } from '@/lib/sort';
 import { BasisNote } from '@/components/Basis';
 import { Button, Select, TextField, Toolbar, windows } from '@/components/Controls';
 import { PageHeader, Section } from '@/components/Shell';
@@ -13,6 +14,17 @@ import { A, EventsLink, NameLinks } from '@/components/Links';
 import { Table, Td, Th } from '@/components/Table';
 import { credentialsHref, eventsHref, identityHref } from '@/lib/links';
 
+const usesSort: SortSpec<CredentialUse> = {
+  columns: {
+    daemon: text<CredentialUse>((u) => `${u.Subsys} ${u.DaemonName || u.Host}`),
+    type: text<CredentialUse>((u) => u.Type),
+    outcome: text<CredentialUse>((u) => u.Outcome),
+    records: count<CredentialUse>((u) => u.Count),
+    first: time<CredentialUse>((u) => parseTime(u.First)),
+    last: time<CredentialUse>((u) => parseTime(u.Last)),
+  },
+};
+
 export default function Credential() {
   const params = useSearchParams();
   const router = useRouter();
@@ -20,6 +32,7 @@ export default function Credential() {
   const [since, setSince] = useState(params.get('since') ?? '30d');
   const res = useAPI<CredentialResult>(id ? 'credential' : null, { id, since });
   const s = res.data?.summary;
+  const usesOrder = useClientSort(usesSort);
   return (
     <>
       <PageHeader title="Credential">
@@ -73,16 +86,18 @@ export default function Credential() {
           <Table caption="Uses by daemon, type and outcome">
             <thead>
               <tr>
-                <Th>Daemon</Th>
-                <Th>Type</Th>
-                <Th>Outcome</Th>
-                <Th num>Records</Th>
-                <Th>First</Th>
-                <Th>Last</Th>
+                <Th sort={usesOrder.th('daemon')}>Daemon</Th>
+                <Th sort={usesOrder.th('type')}>Type</Th>
+                <Th sort={usesOrder.th('outcome')}>Outcome</Th>
+                <Th num sort={usesOrder.th('records')}>
+                  Records
+                </Th>
+                <Th sort={usesOrder.th('first')}>First</Th>
+                <Th sort={usesOrder.th('last')}>Last</Th>
               </tr>
             </thead>
             <tbody>
-              {(res.data?.uses ?? []).map((u, i) => (
+              {usesOrder.apply(res.data?.uses ?? []).map((u, i) => (
                 <tr key={i}>
                   <Td>
                     <EventsLink filter={{ host: u.Host, subsys: u.Subsys, credential: s?.credKey || id, since }}>

@@ -2,23 +2,38 @@
 
 import { useState } from 'react';
 import { useAPI } from '@/lib/api';
-import type { IdentitiesResult } from '@/lib/types';
+import type { IdentitiesResult, IdentityRow } from '@/lib/types';
 import { formatCount, formatTime, fromNanos } from '@/lib/format';
+import { count, names, text, time, useURLSort, type SortSpec } from '@/lib/sort';
 import { BasisNote } from '@/components/Basis';
 import { Button, TextField, Toolbar, WindowControls } from '@/components/Controls';
-import { Pager } from '@/components/Pager';
+import { Pager, useCursors } from '@/components/Pager';
 import { PageHeader } from '@/components/Shell';
 import { Empty, ErrorBox, Loading } from '@/components/States';
 import { EventsLink, IdentityLink, NameLinks } from '@/components/Links';
 import { Table, Td, Th } from '@/components/Table';
 import { eventsHref } from '@/lib/links';
 
+const columns = {
+  identity: text<IdentityRow>((r) => r.identity),
+  records: count<IdentityRow>((r) => r.records),
+  failures: count<IdentityRow>((r) => r.failures),
+  denials: count<IdentityRow>((r) => r.denials),
+  peers: names<IdentityRow>((r) => r.peers),
+  daemons: names<IdentityRow>((r) => r.daemons),
+  last: time<IdentityRow>((r) => fromNanos(r.last)),
+};
+
+// Unasked, the server lists most failures and denials first (its trouble key), which no one column shows.
+const sortSpec: SortSpec<IdentityRow> = { columns, arrival: { key: 'trouble', dir: 'desc' }, server: Object.keys(columns) };
+
 export default function Identities() {
   const [since, setSince] = useState('24h');
   const [mode, setMode] = useState('auto');
   const [identity, setIdentity] = useState('');
-  const [cursors, setCursors] = useState(['']);
-  const res = useAPI<IdentitiesResult>('identities', { since, mode, identity, cursor: cursors[cursors.length - 1], limit: 100 });
+  const sort = useURLSort(sortSpec);
+  const [cursors, setCursors] = useCursors(sort.key);
+  const res = useAPI<IdentitiesResult>('identities', { since, mode, identity, ...sort.params, cursor: cursors[cursors.length - 1], limit: 100 });
   const rows = res.data?.rows ?? [];
   return (
     <>
@@ -47,13 +62,19 @@ export default function Identities() {
           <Table caption="Identities">
             <thead>
               <tr>
-                <Th>Identity</Th>
-                <Th num>Records</Th>
-                <Th num>Failures</Th>
-                <Th num>Denials</Th>
-                <Th>Peers</Th>
-                <Th>Daemons</Th>
-                <Th>Last seen</Th>
+                <Th sort={sort.th('identity')}>Identity</Th>
+                <Th num sort={sort.th('records')}>
+                  Records
+                </Th>
+                <Th num sort={sort.th('failures')}>
+                  Failures
+                </Th>
+                <Th num sort={sort.th('denials')}>
+                  Denials
+                </Th>
+                <Th sort={sort.th('peers')}>Peers</Th>
+                <Th sort={sort.th('daemons')}>Daemons</Th>
+                <Th sort={sort.th('last')}>Last seen</Th>
               </tr>
             </thead>
             <tbody>

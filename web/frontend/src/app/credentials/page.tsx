@@ -1,29 +1,35 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
 import { useAPI } from '@/lib/api';
-import type { CredentialsResult } from '@/lib/types';
+import type { CredentialRow, CredentialsResult } from '@/lib/types';
 import { formatCount, formatTime, fromNanos } from '@/lib/format';
 import { credentialHref, credentialsHref, eventsHref, identityHref } from '@/lib/links';
 import { useURLFilters } from '@/lib/url';
+import { credentialColumns } from '@/lib/columns';
+import { useURLSort, type SortSpec } from '@/lib/sort';
 import { BasisNote } from '@/components/Basis';
 import { Button, TextField, Toolbar, WindowControls } from '@/components/Controls';
 import { A, CredentialLink, EventsLink, NameLinks } from '@/components/Links';
-import { Pager } from '@/components/Pager';
+import { Pager, useCursors } from '@/components/Pager';
 import { PageHeader } from '@/components/Shell';
 import { Empty, ErrorBox, Loading } from '@/components/States';
 import { Table, Td, Th } from '@/components/Table';
 
 const defaults = { since: '7d', until: '', mode: 'auto', identity: '', issuer: '' };
 
+const sortSpec: SortSpec<CredentialRow> = {
+  columns: credentialColumns,
+  arrival: { key: 'last', dir: 'desc' },
+  server: Object.keys(credentialColumns),
+};
+
 export default function Credentials() {
   const router = useRouter();
   const { filters, set, key } = useURLFilters(defaults);
-  const [paging, setPaging] = useState({ key, cursors: [''] });
-  const cursors = paging.key === key ? paging.cursors : [''];
-  const setCursors = (c: string[]) => setPaging({ key, cursors: c });
-  const res = useAPI<CredentialsResult>('credentials', { ...filters, cursor: cursors[cursors.length - 1], limit: 100 });
+  const sort = useURLSort(sortSpec);
+  const [cursors, setCursors] = useCursors(key + sort.key);
+  const res = useAPI<CredentialsResult>('credentials', { ...filters, ...sort.params, cursor: cursors[cursors.length - 1], limit: 100 });
   const rows = res.data?.credentials ?? [];
   return (
     <>
@@ -60,15 +66,19 @@ export default function Credentials() {
           <Table caption="Credentials, latest use first">
             <thead>
               <tr>
-                <Th>Credential</Th>
-                <Th>Issuer</Th>
-                <Th>Subject</Th>
-                <Th num>Uses</Th>
-                <Th num>Failures</Th>
-                <Th>Identities</Th>
-                <Th>Hosts</Th>
-                <Th>First</Th>
-                <Th>Last</Th>
+                <Th sort={sort.th('credKey')}>Credential</Th>
+                <Th sort={sort.th('issuer')}>Issuer</Th>
+                <Th sort={sort.th('subject')}>Subject</Th>
+                <Th num sort={sort.th('records')}>
+                  Uses
+                </Th>
+                <Th num sort={sort.th('failures')}>
+                  Failures
+                </Th>
+                <Th sort={sort.th('users')}>Identities</Th>
+                <Th sort={sort.th('hosts')}>Hosts</Th>
+                <Th sort={sort.th('first')}>First</Th>
+                <Th sort={sort.th('last')}>Last</Th>
               </tr>
             </thead>
             <tbody>

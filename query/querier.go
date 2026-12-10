@@ -188,15 +188,20 @@ func summaryRows[T any](ctx context.Context, q *Querier, b *Basis, constraint st
 	return summary.Decode[T](ads)
 }
 
-// paginate returns the page of items that cursor and limit select.
-func paginate[T any](items []T, p Page) ([]T, PageInfo, error) {
+// paginate returns the page of items that cursor and limit select. tag is the order the items are
+// in (sortOrder.tag): a cursor carries it, and one issued under another order is refused.
+func paginate[T any](items []T, p Page, tag string) ([]T, PageInfo, error) {
 	limit := p.Limit
 	if limit <= 0 {
 		limit = DefaultLimit
 	}
 	off := 0
 	if p.Cursor != "" {
-		n, err := strconv.Atoi(p.Cursor)
+		pos, err := readCursor(p.Cursor, tag)
+		if err != nil {
+			return nil, PageInfo{}, err
+		}
+		n, err := strconv.Atoi(pos)
 		if err != nil || n < 0 {
 			return nil, PageInfo{}, invalid("cursor %q is not one this query returned", p.Cursor)
 		}
@@ -208,9 +213,24 @@ func paginate[T any](items []T, p Page) ([]T, PageInfo, error) {
 	}
 	end := min(off+limit, len(items))
 	if end < len(items) {
-		info.Next = strconv.Itoa(end)
+		info.Next = makeCursor(tag, strconv.Itoa(end))
 	}
 	return items[off:end], info, nil
+}
+
+// makeCursor is a cursor at pos in a result ordered as tag says.
+func makeCursor(tag, pos string) string { return tag + ":" + pos }
+
+// readCursor returns a cursor's position, refusing one issued under an order other than tag.
+func readCursor(cursor, tag string) (string, error) {
+	t, pos, ok := strings.Cut(cursor, ":")
+	if !ok || pos == "" {
+		return "", invalid("cursor %q is not one this query returned", cursor)
+	}
+	if t != tag {
+		return "", invalid("cursor %q was issued for the order %s, not %s: ask again without a cursor", cursor, t, tag)
+	}
+	return pos, nil
 }
 
 // Record is one audit row as JSON-friendly values.
@@ -252,31 +272,43 @@ func toRecords(ads []*classad.ClassAd) ([]Record, error) {
 	return out, nil
 }
 
-// topK reads up to limit rows of an archive ordered by orderAttr descending, below the cursor (a
-// previous page's last orderAttr value), projected to attrs. Rows that tie with the page's last
-// value are all kept on the page, so the next page never skips one. A server without TopK is read
-// whole and ordered here.
-func topK(ctx context.Context, db Reader, table, constraint string, attrs []string, orderAttr string, p Page) ([]*classad.ClassAd, PageInfo, error) {
+// topK reads up to limit rows of an archive ordered by orderAttr as o says (descending: below
+// the cursor, a previous page's last orderAttr value; ascending: above it), projected to attrs.
+// Rows that tie with the page's last value are all kept on the page, so the next page never skips
+// one. A server without TopK is read whole and ordered here.
+func topK(ctx context.Context, db Reader, table, constraint string, attrs []string, orderAttr string, o sortOrder[struct{}], p Page) ([]*classad.ClassAd, PageInfo, error) {
 	limit := p.Limit
 	if limit <= 0 {
 		limit = DefaultLimit
 	}
+	tag := o.tag()
+	beyond := "<"
+	if !o.desc {
+		beyond = ">"
+	}
 	c := constraint
 	if p.Cursor != "" {
-		below, err := strconv.ParseInt(p.Cursor, 10, 64)
+		pos, err := readCursor(p.Cursor, tag)
+		if err != nil {
+			return nil, PageInfo{}, err
+		}
+		from, err := strconv.ParseInt(pos, 10, 64)
 		if err != nil {
 			return nil, PageInfo{}, invalid("cursor %q is not one this query returned", p.Cursor)
 		}
-		c = fmt.Sprintf("(%s) && %s < %d", constraint, orderAttr, below)
+		c = fmt.Sprintf("(%s) && %s %s %d", constraint, orderAttr, beyond, from)
 	}
 	order := func(ads []*classad.ClassAd) {
 		sort.SliceStable(ads, func(i, j int) bool {
 			a, _ := ads[i].EvaluateAttrInt(orderAttr)
 			b, _ := ads[j].EvaluateAttrInt(orderAttr)
-			return a > b
+			if o.desc {
+				return a > b
+			}
+			return a < b
 		})
 	}
-	texts, err := db.TopK(ctx, table, c, attrs, orderAttr, true, limit+1)
+	texts, err := db.TopK(ctx, table, c, attrs, orderAttr, o.desc, limit+1)
 	var ads []*classad.ClassAd
 	switch {
 	case errors.Is(err, dbrpc.ErrTopKUnsupported):
@@ -325,6 +357,6 @@ func topK(ctx context.Context, db Reader, table, constraint string, attrs []stri
 	} else {
 		ads = ads[:limit]
 	}
-	info.Next = strconv.FormatInt(last, 10)
+	info.Next = makeCursor(tag, strconv.FormatInt(last, 10))
 	return ads, info, nil
 }

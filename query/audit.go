@@ -3,7 +3,6 @@ package query
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -20,6 +19,7 @@ import (
 type FailedAuthRequest struct {
 	Window
 	By string `json:"by,omitempty"`
+	SortBy
 	Page
 }
 
@@ -141,15 +141,13 @@ func (q *Querier) FailedAuth(ctx context.Context, req FailedAuthRequest) (*Faile
 				counts = append(counts, anon)
 			}
 		}
-		sort.Slice(counts, func(i, j int) bool {
-			if counts[i].Total != counts[j].Total {
-				return counts[i].Total > counts[j].Total
-			}
-			return counts[i].Key < counts[j].Key
-		})
+	}
+	tag, err := sortRows(failedAuthSorter, counts, req.SortBy)
+	if err != nil {
+		return nil, err
 	}
 	res.Basis = b
-	res.Rows, res.PageInfo, err = paginate(counts, req.Page)
+	res.Rows, res.PageInfo, err = paginate(counts, req.Page, tag)
 	return res, err
 }
 
@@ -305,6 +303,7 @@ func (q *Querier) Sources(ctx context.Context) (*SourcesResult, error) {
 type PeersRequest struct {
 	Window
 	Peer string `json:"peer,omitempty"`
+	SortBy
 	Page
 }
 
@@ -339,9 +338,12 @@ func (q *Querier) Peers(ctx context.Context, req PeersRequest) (*PeersResult, er
 	if req.Peer != "" {
 		rows = keep(rows, func(r summary.PeerRow) bool { return strings.EqualFold(r.PeerHost, req.Peer) })
 	}
-	sortByTrouble(rows, func(r summary.PeerRow) summary.Totals { return r.Totals }, func(r summary.PeerRow) string { return r.PeerHost })
+	tag, err := sortRows(peerSorter, rows, req.SortBy)
+	if err != nil {
+		return nil, err
+	}
 	res := &PeersResult{Basis: b}
-	res.Rows, res.PageInfo, err = paginate(rows, req.Page)
+	res.Rows, res.PageInfo, err = paginate(rows, req.Page, tag)
 	return res, err
 }
 
@@ -355,24 +357,11 @@ func keep[T any](rows []T, f func(T) bool) []T {
 	return out
 }
 
-// sortByTrouble orders rows by failures and denials, then records, then key.
-func sortByTrouble[T any](rows []T, totals func(T) summary.Totals, key func(T) string) {
-	sort.SliceStable(rows, func(i, j int) bool {
-		a, b := totals(rows[i]), totals(rows[j])
-		if fa, fb := a.Failures+a.Denials, b.Failures+b.Denials; fa != fb {
-			return fa > fb
-		}
-		if a.Records != b.Records {
-			return a.Records > b.Records
-		}
-		return key(rows[i]) < key(rows[j])
-	})
-}
-
 // IdentitiesRequest asks for identities' activity; Identity narrows it to one.
 type IdentitiesRequest struct {
 	Window
 	Identity string `json:"identity,omitempty"`
+	SortBy
 	Page
 }
 
@@ -407,9 +396,12 @@ func (q *Querier) Identities(ctx context.Context, req IdentitiesRequest) (*Ident
 	if req.Identity != "" {
 		rows = keep(rows, func(r summary.IdentityRow) bool { return strings.EqualFold(r.Identity, req.Identity) })
 	}
-	sortByTrouble(rows, func(r summary.IdentityRow) summary.Totals { return r.Totals }, func(r summary.IdentityRow) string { return r.Identity })
+	tag, err := sortRows(identitySorter, rows, req.SortBy)
+	if err != nil {
+		return nil, err
+	}
 	res := &IdentitiesResult{Basis: b}
-	res.Rows, res.PageInfo, err = paginate(rows, req.Page)
+	res.Rows, res.PageInfo, err = paginate(rows, req.Page, tag)
 	return res, err
 }
 
@@ -419,6 +411,7 @@ type ActorsRequest struct {
 	Window
 	Actor      string `json:"actor,omitempty"`
 	OnBehalfOf string `json:"onBehalfOf,omitempty"`
+	SortBy
 	Page
 }
 
@@ -449,9 +442,12 @@ func (q *Querier) Actors(ctx context.Context, req ActorsRequest) (*ActorsResult,
 		return (req.Actor == "" || strings.EqualFold(r.Actor, req.Actor)) &&
 			(req.OnBehalfOf == "" || strings.EqualFold(r.OnBehalfOf, req.OnBehalfOf))
 	})
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Last > rows[j].Last })
+	tag, err := sortRows(actorSorter, rows, req.SortBy)
+	if err != nil {
+		return nil, err
+	}
 	res := &ActorsResult{Basis: b}
-	res.Rows, res.PageInfo, err = paginate(rows, req.Page)
+	res.Rows, res.PageInfo, err = paginate(rows, req.Page, tag)
 	return res, err
 }
 
@@ -459,6 +455,7 @@ func (q *Querier) Actors(ctx context.Context, req ActorsRequest) (*ActorsResult,
 // them.
 type ResumedElsewhereRequest struct {
 	Window
+	SortBy
 	Page
 }
 
@@ -487,9 +484,12 @@ func (q *Querier) ResumedElsewhere(ctx context.Context, req ResumedElsewhereRequ
 		return nil, err
 	}
 	rows = keep(rows, func(r summary.SessionRow) bool { return r.ResumedElsewhere })
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Last > rows[j].Last })
+	tag, err := sortRows(sessionSorter, rows, req.SortBy)
+	if err != nil {
+		return nil, err
+	}
 	res := &ResumedElsewhereResult{Basis: b}
-	res.Sessions, res.PageInfo, err = paginate(rows, req.Page)
+	res.Sessions, res.PageInfo, err = paginate(rows, req.Page, tag)
 	return res, err
 }
 

@@ -2,22 +2,37 @@
 
 import { useState } from 'react';
 import { useAPI } from '@/lib/api';
-import type { ActorsResult } from '@/lib/types';
+import type { ActorRow, ActorsResult } from '@/lib/types';
 import { formatCount, formatTime, fromNanos } from '@/lib/format';
+import { count, names, text, time, useURLSort, type SortSpec } from '@/lib/sort';
 import { BasisNote } from '@/components/Basis';
 import { Button, TextField, Toolbar, WindowControls } from '@/components/Controls';
-import { Pager } from '@/components/Pager';
+import { Pager, useCursors } from '@/components/Pager';
 import { PageHeader } from '@/components/Shell';
 import { Empty, ErrorBox, Loading } from '@/components/States';
 import { EventsLink, IdentityLink } from '@/components/Links';
 import { NameList, Table, Td, Th } from '@/components/Table';
 
+const columns = {
+  actor: text<ActorRow>((r) => r.actor),
+  onBehalfOf: text<ActorRow>((r) => r.onBehalfOf),
+  type: text<ActorRow>((r) => r.type),
+  records: count<ActorRow>((r) => r.records),
+  failures: count<ActorRow>((r) => r.failures),
+  denials: count<ActorRow>((r) => r.denials),
+  targets: names<ActorRow>((r) => r.targets),
+  last: time<ActorRow>((r) => fromNanos(r.last)),
+};
+
+const sortSpec: SortSpec<ActorRow> = { columns, arrival: { key: 'last', dir: 'desc' }, server: Object.keys(columns) };
+
 export default function Actors() {
   const [since, setSince] = useState('24h');
   const [mode, setMode] = useState('auto');
   const [filter, setFilter] = useState({ actor: '', onBehalfOf: '' });
-  const [cursors, setCursors] = useState(['']);
-  const res = useAPI<ActorsResult>('actors', { since, mode, ...filter, cursor: cursors[cursors.length - 1], limit: 100 });
+  const sort = useURLSort(sortSpec);
+  const [cursors, setCursors] = useCursors(sort.key);
+  const res = useAPI<ActorsResult>('actors', { since, mode, ...filter, ...sort.params, cursor: cursors[cursors.length - 1], limit: 100 });
   const rows = res.data?.rows ?? [];
   return (
     <>
@@ -47,14 +62,20 @@ export default function Actors() {
           <Table caption="Who acted on behalf of whom">
             <thead>
               <tr>
-                <Th>Actor</Th>
-                <Th>On behalf of</Th>
-                <Th>Event</Th>
-                <Th num>Events</Th>
-                <Th num>Failures</Th>
-                <Th num>Denials</Th>
-                <Th>Targets</Th>
-                <Th>Last</Th>
+                <Th sort={sort.th('actor')}>Actor</Th>
+                <Th sort={sort.th('onBehalfOf')}>On behalf of</Th>
+                <Th sort={sort.th('type')}>Event</Th>
+                <Th num sort={sort.th('records')}>
+                  Events
+                </Th>
+                <Th num sort={sort.th('failures')}>
+                  Failures
+                </Th>
+                <Th num sort={sort.th('denials')}>
+                  Denials
+                </Th>
+                <Th sort={sort.th('targets')}>Targets</Th>
+                <Th sort={sort.th('last')}>Last</Th>
               </tr>
             </thead>
             <tbody>
