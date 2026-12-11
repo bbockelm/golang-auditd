@@ -9,6 +9,7 @@ import { BasisNote } from '@/components/Basis';
 import { EventsLink } from '@/components/Links';
 import { PageHeader } from '@/components/Shell';
 import { Empty, ErrorBox, Loading } from '@/components/States';
+import { SourceDrops } from '@/components/SourceDrops';
 import { Table, Td, Th } from '@/components/Table';
 
 // Sources arrive by name.
@@ -49,6 +50,12 @@ export default function Sources() {
               <Th num sort={sort.th('chainBreaks')}>
                 Chain breaks
               </Th>
+              <Th num sort={sort.th('rateLimited')}>
+                Rate-limited
+              </Th>
+              <Th num sort={sort.th('dropped')}>
+                Dropped
+              </Th>
               <Th sort={sort.th('lastRecord')}>Last record</Th>
               <Th sort={sort.th('lastError')}>Last error</Th>
             </tr>
@@ -77,6 +84,7 @@ export default function Sources() {
                 <Td num>{formatCount(Number(s.Records ?? 0))}</Td>
                 <Td num>{formatCount(Number(s.Gaps ?? 0))}</Td>
                 <Td num>{formatCount(Number(s.ChainBreaks ?? 0))}</Td>
+                <SourceDrops s={s} />
                 <Td>{formatAgo(fromNanosOrSeconds(s.LastRecordTime))}</Td>
                 <Td>{str(s.LastError) || '—'}</Td>
               </tr>

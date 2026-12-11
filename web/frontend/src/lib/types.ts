@@ -35,6 +35,12 @@ export interface Count {
   outcome?: string;
   reason?: string;
   records: number;
+  rateLimited?: number; // events a source's rate limit counted without recording them
+}
+
+export interface OpeningCount {
+  protocol: string;
+  records: number;
 }
 
 export interface FailedAuthCount {
@@ -43,6 +49,8 @@ export interface FailedAuthCount {
   auth: number;
   authz: number;
   total: number;
+  rateLimited?: number; // of total, counted by a rate limit and not recorded
+  openings?: OpeningCount[] | null;
 }
 
 export interface FailedAuthResult extends PageInfo {
@@ -57,6 +65,7 @@ export interface TrendPoint {
   auth: number;
   authz: number;
   total: number;
+  rateLimited?: number;
 }
 
 export interface FailedAuthTrendResult {
@@ -150,8 +159,25 @@ export interface CredentialsResult extends PageInfo {
 
 export interface PeerRow extends Totals {
   peerHost: string;
+  rateLimited?: number;
   counts: Count[] | null;
   identities: Names;
+  openings?: OpeningCount[] | null;
+}
+
+export interface PeerOpenings {
+  peerHost: string;
+  total: number;
+  openings: OpeningCount[] | null;
+  rateLimited?: number;
+  first: number; // Unix nanoseconds
+  last: number;
+}
+
+export interface OpeningsResult extends PageInfo {
+  basis: Basis;
+  protocols: OpeningCount[] | null;
+  peers: PeerOpenings[] | null;
 }
 
 export interface PeersResult extends PageInfo {

@@ -2,10 +2,12 @@ package query
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/PelicanPlatform/classad/dbrpc"
 	cedaraudit "github.com/htcondor/cedar/audit"
 	"github.com/htcondor/golang-htcondor/audit"
 
@@ -23,13 +25,18 @@ type FailedAuthRequest struct {
 	Page
 }
 
-// FailedAuthCount is one peer's or identity's failures.
+// FailedAuthCount is one peer's or identity's failures. The counts include events the sources'
+// rate limits kept out of their journals; RateLimited is how many of Total those are (counted,
+// not individually recorded). Openings counts a peer's failed handshakes by the protocol of the
+// bytes it opened with (recorded ones only: a rate-limited event's bytes are not kept).
 type FailedAuthCount struct {
-	Key       string `json:"key"`
-	Handshake int64  `json:"handshake"`
-	Auth      int64  `json:"auth"`
-	Authz     int64  `json:"authz"`
-	Total     int64  `json:"total"`
+	Key         string                 `json:"key"`
+	Handshake   int64                  `json:"handshake"`
+	Auth        int64                  `json:"auth"`
+	Authz       int64                  `json:"authz"`
+	Total       int64                  `json:"total"`
+	RateLimited int64                  `json:"rateLimited,omitempty"`
+	Openings    []summary.OpeningCount `json:"openings,omitempty"`
 }
 
 // FailedAuthResult is FailedAuth's answer, most failures first.
@@ -65,6 +72,73 @@ func (c *FailedAuthCount) add(kind string, n int64) {
 	c.Total = c.Handshake + c.Auth + c.Authz
 }
 
+// addEvents counts recorded events and events only counted (rate-limited) of one kind.
+func (c *FailedAuthCount) addEvents(kind string, recorded, limited int64) {
+	if kind == "" {
+		return
+	}
+	c.add(kind, recorded+limited)
+	c.RateLimited += limited
+}
+
+// foldRaw adds to raw-record failure counts the events the sources' rate limits only counted,
+// and, by peer, the failed handshakes by opening protocol: from the records since since.
+func (q *Querier) foldRaw(ctx context.Context, counts []FailedAuthCount, since time.Time, by string) ([]FailedAuthCount, error) {
+	constraint := "true"
+	if !since.IsZero() {
+		constraint = fmt.Sprintf("%s >= %d", audit.AttrTime, since.UnixNano())
+	}
+	var groups []string
+	if by == "peer" {
+		groups = []string{ingest.AttrPeerHost}
+	}
+	limited, err := summary.RateLimited(ctx, q.DB, constraint, groups)
+	if err != nil {
+		return nil, err
+	}
+	idx := map[string]int{}
+	for i, c := range counts {
+		idx[c.Key] = i
+	}
+	row := func(key string) *FailedAuthCount {
+		i, ok := idx[key]
+		if !ok {
+			i = len(counts)
+			idx[key] = i
+			counts = append(counts, FailedAuthCount{Key: key})
+		}
+		return &counts[i]
+	}
+	for _, l := range limited {
+		key := "" // rate-limited events name no identity
+		if by == "peer" {
+			key = l.Group[0]
+		}
+		row(key).addEvents(failureKind(l.Type, l.Outcome()), 0, l.Count)
+	}
+	if by == "peer" {
+		rows, err := q.DB.ArchiveAggregate(ctx, store.TableAudit, constraint+" && "+ingest.AttrOpeningProtocol+" =!= undefined",
+			[]string{ingest.AttrPeerHost, ingest.AttrOpeningProtocol}, []dbrpc.AggSpec{{Func: dbrpc.AggCount, Arg: "*"}})
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			if len(r.Group) != 2 || len(r.Values) != 1 {
+				return nil, errors.New("unexpected aggregate shape")
+			}
+			if _, ok := idx[defined(r.Group[0])]; !ok {
+				continue
+			}
+			c := row(defined(r.Group[0]))
+			c.Openings = append(c.Openings, summary.OpeningCount{Protocol: defined(r.Group[1]), Records: summary.ParseInt(r.Values[0])})
+		}
+		for i := range counts {
+			counts[i].Openings = summary.SortOpenings(counts[i].Openings)
+		}
+	}
+	return counts, nil
+}
+
 // FailedAuth counts failures by peer host or identity.
 func (q *Querier) FailedAuth(ctx context.Context, req FailedAuthRequest) (*FailedAuthResult, error) {
 	by := req.By
@@ -93,11 +167,14 @@ func (q *Querier) FailedAuth(ctx context.Context, req FailedAuthRequest) (*Faile
 		for _, r := range rows {
 			counts = append(counts, FailedAuthCount{Key: r.Key, Handshake: r.Handshake, Auth: r.Auth, Authz: r.Authz, Total: r.Total()})
 		}
+		if counts, err = q.foldRaw(ctx, counts, b.From, by); err != nil {
+			return nil, err
+		}
 	} else {
-		tally := func(key string, cs []summary.Count) {
-			c := FailedAuthCount{Key: key}
+		tally := func(key string, cs []summary.Count, openings []summary.OpeningCount) {
+			c := FailedAuthCount{Key: key, Openings: openings}
 			for _, n := range cs {
-				c.add(failureKind(n.Type, n.Outcome), n.Records)
+				c.addEvents(failureKind(n.Type, n.Outcome), n.Records, n.RateLimited)
 			}
 			if c.Total > 0 {
 				counts = append(counts, c)
@@ -109,7 +186,7 @@ func (q *Querier) FailedAuth(ctx context.Context, req FailedAuthRequest) (*Faile
 				return nil, err
 			}
 			for _, r := range summary.MergePeers(rows) {
-				tally(r.PeerHost, r.Counts)
+				tally(r.PeerHost, r.Counts, r.Openings)
 			}
 		} else {
 			rows, err := summaryRows[summary.IdentityRow](ctx, q, &b, "")
@@ -118,9 +195,9 @@ func (q *Querier) FailedAuth(ctx context.Context, req FailedAuthRequest) (*Faile
 			}
 			var named FailedAuthCount
 			for _, r := range summary.MergeIdentities(rows) {
-				tally(r.Identity, r.Counts)
+				tally(r.Identity, r.Counts, nil)
 				for _, n := range r.Counts {
-					named.add(failureKind(n.Type, n.Outcome), n.Records)
+					named.addEvents(failureKind(n.Type, n.Outcome), n.Records, n.RateLimited)
 				}
 			}
 			// Records that name no identity: every failure (audit_hourly) less those that do.
@@ -131,9 +208,9 @@ func (q *Querier) FailedAuth(ctx context.Context, req FailedAuthRequest) (*Faile
 			}
 			var all FailedAuthCount
 			for _, h := range hourly {
-				all.add(failureKind(h.Type, h.Outcome), h.Records)
+				all.addEvents(failureKind(h.Type, h.Outcome), h.Records, h.RateLimited)
 			}
-			anon := FailedAuthCount{Key: ""}
+			anon := FailedAuthCount{Key: "", RateLimited: all.RateLimited - named.RateLimited}
 			anon.add(KindHandshake, all.Handshake-named.Handshake)
 			anon.add(KindAuth, all.Auth-named.Auth)
 			anon.add(KindAuthz, all.Authz-named.Authz)

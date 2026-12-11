@@ -254,13 +254,36 @@ func (s *Store) Reconcile(ctx context.Context, source string, st ingest.State) (
 		return st, false, nil
 	}
 	var rot int64
+	var drops []dbrpc.AggRow
 	err = s.conn.Do(ctx, func(ctx context.Context, c *dbrpc.Client) error {
 		rot, _, err = aggMax(ctx, c, fmt.Sprintf("%s && %s == %s", streamOf(source, st.StreamID),
 			audit.AttrType, StringLit(audit.TypeRotated)), audit.AttrRotationSeq)
+		if err != nil {
+			return err
+		}
+		// The drop counts of the records skipped, as applying them would have added.
+		drops, err = c.ArchiveAggregate(ctx, TableAudit, fmt.Sprintf("%s && %s == %s && %s > %d && %s <= %d",
+			recordsOf(source, st.StreamID), audit.AttrType, StringLit(audit.TypeDropped), audit.AttrSeq, st.AppliedSeq(),
+			audit.AttrSeq, tail.Max), []string{audit.AttrReason}, []dbrpc.AggSpec{{Func: dbrpc.AggSum, Arg: audit.AttrDroppedTotal}})
 		return err
 	})
 	if err != nil {
 		return st, false, fmt.Errorf("reading the rotations of %s's stream %s: %w", source, st.StreamID, err)
+	}
+	for _, r := range drops {
+		if len(r.Group) != 1 || len(r.Values) != 1 {
+			continue
+		}
+		reason, _ := strconv.Unquote(strings.TrimSpace(r.Group[0]))
+		n, _ := strconv.ParseInt(strings.TrimSpace(r.Values[0]), 10, 64)
+		switch reason {
+		case ingest.DropQueueFull:
+			st.QueueDropped += n
+		case ingest.DropWriteError:
+			st.WriteLost += n
+		case ingest.DropRateLimited:
+			st.RateLimited += n
+		}
 	}
 	st.Records += tail.Max - st.AppliedSeq()
 	st.NextSeq = tail.Max + 1

@@ -21,7 +21,8 @@ const MaxRecordLimit = 1000
 // prefix of the record's Type ("auth.", "app.", or a whole type; a trailing * is ignored);
 // Outcome is any of the outcomes listed. Peer is a host, or an address whose host is used.
 // Credential is a token's jti, a certificate's SHA-256 fingerprint or a CredKey. Text is a
-// full-text query over every string attribute, as Search takes it.
+// full-text query over every string attribute, as Search takes it. Protocol keeps failed
+// handshakes whose opening bytes were read as that protocol (OpeningProtocol: tls, http, ssh, ...).
 type EventsRequest struct {
 	Window
 	Type       string   `json:"type,omitempty"`
@@ -36,6 +37,7 @@ type EventsRequest struct {
 	Session    string   `json:"session,omitempty"`
 	Credential string   `json:"credential,omitempty"`
 	Text       string   `json:"text,omitempty"`
+	Protocol   string   `json:"protocol,omitempty"`
 	SortBy
 	Page
 }
@@ -80,6 +82,7 @@ func eventsConstraint(req EventsRequest) []string {
 	if c := strings.TrimSpace(req.Credential); c != "" {
 		parts = append(parts, "("+oneOf(ingest.AttrCredKey, credKeys(c))+")")
 	}
+	eq(ingest.AttrOpeningProtocol, strings.ToLower(req.Protocol))
 	return parts
 }
 

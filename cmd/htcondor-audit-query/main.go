@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -52,6 +53,9 @@ Commands:
         must all match: word, prefix*, "a phrase", -excluded
   peers [-since 24h] [-peer HOST]
         per peer host: records, failures, denials, identities
+  openings [-since 24h] [-protocol P] [-peer HOST]
+        failed handshakes of clients that do not speak CEDAR, by the protocol
+        of their first bytes (tls, http, ssh, ...), overall and per peer host
   identities [-since 24h] [-identity ID]
         per identity: records, failures, denials, peers, daemons
   actors [-since 24h] [-actor A] [-on-behalf-of B]
@@ -264,7 +268,7 @@ func (c *cmdFlags) windowAt(now time.Time) (query.Window, error) {
 func (c *cmdFlags) page() query.Page { return query.Page{Limit: *c.limit, Cursor: *c.cursor} }
 
 // commands lists the command names, for the unknown-command error.
-var commands = []string{"failed-auth", "session", "credential", "sources", "search", "peers", "identities", "actors",
+var commands = []string{"failed-auth", "session", "credential", "sources", "search", "peers", "openings", "identities", "actors",
 	"resumed-elsewhere", "versions", "coverage", "changes", "text-indexes"}
 
 // call is one command's parsed invocation.
@@ -350,6 +354,20 @@ var commandTable = map[string]command{
 			r, err := c.q.Peers(ctx, query.PeersRequest{Window: c.w, Peer: *peer, Page: c.page})
 			return result(r, err, printPeers)
 		}, nil
+	}},
+	"openings": {since: 24 * time.Hour, window: true, paged: true, setup: func(fs *flag.FlagSet) (runner, func() error) {
+		protocol := fs.String("protocol", "", "one protocol: "+strings.Join(query.Protocols(), ", "))
+		peer := fs.String("peer", "", "one peer host")
+		check := func() error {
+			if *protocol != "" && !slices.Contains(query.Protocols(), strings.ToLower(*protocol)) {
+				return fmt.Errorf("-protocol %q: want one of %s", *protocol, strings.Join(query.Protocols(), ", "))
+			}
+			return nil
+		}
+		return func(ctx context.Context, c call) (any, func(io.Writer) error, error) {
+			r, err := c.q.Openings(ctx, query.OpeningsRequest{Window: c.w, Protocol: *protocol, Peer: *peer, Page: c.page})
+			return result(r, err, printOpenings)
+		}, check
 	}},
 	"identities": {since: 24 * time.Hour, window: true, paged: true, setup: func(fs *flag.FlagSet) (runner, func() error) {
 		ident := fs.String("identity", "", "one identity")
@@ -524,9 +542,10 @@ func names(n summary.Names) string {
 func printFailedAuth(out io.Writer, r *query.FailedAuthResult) error {
 	basisLine(out, r.Basis)
 	w := table(out)
-	_, _ = fmt.Fprintf(w, "%s\tHANDSHAKE\tAUTH\tAUTHZ\tTOTAL\n", strings.ToUpper(r.By))
+	_, _ = fmt.Fprintf(w, "%s\tHANDSHAKE\tAUTH\tAUTHZ\tTOTAL\tRATE-LIMITED\tOPENINGS\n", strings.ToUpper(r.By))
 	for _, c := range r.Rows {
-		_, _ = fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\n", orDash(c.Key), c.Handshake, c.Auth, c.Authz, c.Total)
+		_, _ = fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\t%d\t%s\n", orDash(c.Key), c.Handshake, c.Auth, c.Authz, c.Total, c.RateLimited,
+			openings(c.Openings))
 	}
 	err := w.Flush()
 	nextLine(out, r.PageInfo)
@@ -601,7 +620,7 @@ func printCredential(out io.Writer, r *query.CredentialResult) error {
 
 func printSources(out io.Writer, r *query.SourcesResult, now time.Time) error {
 	w := table(out)
-	_, _ = fmt.Fprintln(w, "SOURCE\tSTATE\tAPPLIED\tHEAD\tLAG\tBREAKS\tGAPS\tLAST RECORD\tERROR")
+	_, _ = fmt.Fprintln(w, "SOURCE\tSTATE\tAPPLIED\tHEAD\tLAG\tBREAKS\tGAPS\tRATE-LIMITED\tQUEUE-DROPPED\tWRITE-LOST\tLAST RECORD\tERROR")
 	num := func(rec query.Record, name string) int64 {
 		v, _ := rec[name].(int64)
 		return v
@@ -611,9 +630,10 @@ func printSources(out io.Writer, r *query.SourcesResult, now time.Time) error {
 		if t := num(rec, store.AttrLastRecordTime); t > 0 {
 			last = now.Sub(time.Unix(t, 0)).Truncate(time.Second).String() + " ago"
 		}
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%d\t%d\t%d\t%s\t%s\n", rs(rec, ingest.AttrSource), orDash(rs(rec, store.AttrState)),
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s\n", rs(rec, ingest.AttrSource), orDash(rs(rec, store.AttrState)),
 			num(rec, store.AttrAppliedSeq), num(rec, store.AttrHeadSeq), num(rec, store.AttrLagRecords),
-			num(rec, store.AttrChainBreaks), num(rec, store.AttrGaps), last, orDash(rs(rec, store.AttrLastError)))
+			num(rec, store.AttrChainBreaks), num(rec, store.AttrGaps), num(rec, store.AttrRateLimited),
+			num(rec, store.AttrQueueDropped), num(rec, store.AttrWriteLost), last, orDash(rs(rec, store.AttrLastError)))
 	}
 	return w.Flush()
 }
@@ -639,10 +659,33 @@ func printSearch(out io.Writer, r *query.SearchResult) error {
 func printPeers(out io.Writer, r *query.PeersResult) error {
 	basisLine(out, r.Basis)
 	w := table(out)
-	_, _ = fmt.Fprintln(w, "PEER\tRECORDS\tFAILURES\tDENIALS\tFIRST\tLAST\tIDENTITIES")
+	_, _ = fmt.Fprintln(w, "PEER\tRECORDS\tFAILURES\tDENIALS\tRATE-LIMITED\tFIRST\tLAST\tOPENINGS\tIDENTITIES")
 	for _, p := range r.Rows {
-		_, _ = fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%s\t%s\t%s\n", p.PeerHost, p.Records, p.Failures, p.Denials, nsTime(p.First),
-			nsTime(p.Last), names(p.Identities))
+		_, _ = fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\t%s\t%s\t%s\t%s\n", p.PeerHost, p.Records, p.Failures, p.Denials, p.RateLimited,
+			nsTime(p.First), nsTime(p.Last), openings(p.Openings), names(p.Identities))
+	}
+	err := w.Flush()
+	nextLine(out, r.PageInfo)
+	return err
+}
+
+// openings lists opening protocols with their counts: "tls 12, http 3".
+func openings(os []summary.OpeningCount) string {
+	parts := make([]string, 0, len(os))
+	for _, o := range os {
+		parts = append(parts, fmt.Sprintf("%s %d", o.Protocol, o.Records))
+	}
+	return orDash(strings.Join(parts, ", "))
+}
+
+func printOpenings(out io.Writer, r *query.OpeningsResult) error {
+	basisLine(out, r.Basis)
+	_, _ = fmt.Fprintf(out, "# protocols: %s\n", openings(r.Protocols))
+	w := table(out)
+	_, _ = fmt.Fprintln(w, "PEER\tTOTAL\tOPENINGS\tRATE-LIMITED\tFIRST\tLAST")
+	for _, p := range r.Peers {
+		_, _ = fmt.Fprintf(w, "%s\t%d\t%s\t%d\t%s\t%s\n", p.PeerHost, p.Total, openings(p.Openings), p.RateLimited,
+			nsTime(p.First), nsTime(p.Last))
 	}
 	err := w.Flush()
 	nextLine(out, r.PageInfo)

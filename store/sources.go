@@ -59,6 +59,10 @@ const (
 	AttrGapRecords    = "GapRecords"
 	AttrChainBreaks   = "ChainBreaks"
 	AttrStreamChanges = "StreamChanges"
+	// Events the source counted as not recorded (its audit.dropped records), by why.
+	AttrQueueDropped = "QueueDropped"
+	AttrWriteLost    = "WriteLost"
+	AttrRateLimited  = "RateLimited"
 )
 
 // PutCursor writes st into a source row.
@@ -87,6 +91,9 @@ func PutCursor(ad *classad.ClassAd, st ingest.State) {
 	ad.InsertAttr(AttrGapRecords, st.GapRecords)
 	ad.InsertAttr(AttrChainBreaks, st.ChainBreaks)
 	ad.InsertAttr(AttrStreamChanges, st.StreamChanges)
+	ad.InsertAttr(AttrQueueDropped, st.QueueDropped)
+	ad.InsertAttr(AttrWriteLost, st.WriteLost)
+	ad.InsertAttr(AttrRateLimited, st.RateLimited)
 }
 
 // CursorFromRow reads the cursor PutCursor wrote. A row without one gives the zero State: the
@@ -118,5 +125,8 @@ func CursorFromRow(ad *classad.ClassAd) ingest.State {
 	st.GapRecords = num(AttrGapRecords)
 	st.ChainBreaks = num(AttrChainBreaks)
 	st.StreamChanges = num(AttrStreamChanges)
+	st.QueueDropped = num(AttrQueueDropped)
+	st.WriteLost = num(AttrWriteLost)
+	st.RateLimited = num(AttrRateLimited)
 	return st
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/bbockelm/golang-auditd/summary"
 )
 
+//nolint:gocyclo // one fixture, every command
 func TestDispatch(t *testing.T) {
 	srv := dbtest.Start(t)
 	conn := store.NewConn(srv.Dial, 0)
@@ -49,6 +50,17 @@ func TestDispatch(t *testing.T) {
 	if err := st.Append(ctx, rec); err != nil {
 		t.Fatal(err)
 	}
+	probe, err := classad.Parse(rec.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe.InsertAttr(audit.AttrSeq, 2)
+	probe.InsertAttrString(audit.AttrType, "handshake.failed")
+	probe.InsertAttrString(ingest.AttrOpening, "1603010200010001")
+	ingest.Derive(probe)
+	if err := st.Append(ctx, probe); err != nil {
+		t.Fatal(err)
+	}
 	r, err := summary.New(summary.Config{Store: st, Now: func() time.Time { return now }})
 	if err != nil {
 		t.Fatal(err)
@@ -76,7 +88,7 @@ func TestDispatch(t *testing.T) {
 	}
 
 	for _, c := range [][]string{{"failed-auth"}, {"failed-auth", "-since", "0"}, {"session", "nope"}, {"credential", "nope"},
-		{"search", "matching", "-since", "2h"}, {"peers"}, {"identities"}, {"actors", "-mode", "summary"}, {"resumed-elsewhere"},
+		{"search", "matching", "-since", "2h"}, {"peers"}, {"openings"}, {"openings", "-protocol", "tls"}, {"identities"}, {"actors", "-mode", "summary"}, {"resumed-elsewhere"},
 		{"versions", "condor<24"}, {"coverage"}, {"changes"}, {"text-indexes"}} {
 		out.Reset()
 		if err := dispatch(ctx, c[0], c[1:], connect, &out, o); err != nil {
@@ -114,6 +126,12 @@ func TestDispatch(t *testing.T) {
 		t.Errorf("failed-auth over everything: %v\n%s", err, out.String())
 	}
 
+	out.Reset()
+	if err := dispatch(ctx, "openings", []string{"-since", "0"}, connect, &out, o); err != nil ||
+		!strings.Contains(out.String(), "# protocols: tls 1") || !strings.Contains(out.String(), "192.0.2.1") {
+		t.Errorf("openings: %v\n%s", err, out.String())
+	}
+
 	refused := func(cmd string, args ...string) {
 		t.Helper()
 		called := false
@@ -127,6 +145,7 @@ func TestDispatch(t *testing.T) {
 	refused("search")
 	refused("failed-auth", "-by", "host")
 	refused("peers", "-mode", "fast")
+	refused("openings", "-protocol", "gopher")
 	refused("sources", "extra")
 	refused("search", "x", "-since", "7x")
 	refused("search", "x", "-since", "-1h")

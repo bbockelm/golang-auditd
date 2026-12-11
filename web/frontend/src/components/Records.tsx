@@ -6,6 +6,7 @@ import type { AuditRecord, RecordResult } from '@/lib/types';
 import { formatTime, recordTime, str } from '@/lib/format';
 import { text, time, useClientSort, type SortSpec, type SortState, type TableSort } from '@/lib/sort';
 import { CredentialLink, EventsLink, IdentityLink, SessionLink } from './Links';
+import { Opening, RecordNotes } from './Opening';
 import { ErrorBox, Loading } from './States';
 import { SortNote, Table, Td, Th } from './Table';
 
@@ -146,7 +147,10 @@ export function RecordTable({
                   </Td>
                   <Td mono>{ref && (sessionLinks ? <SessionLink sessionRef={ref} /> : `${ref.slice(0, 12)}…`)}</Td>
                   <Td mono>{str(r.CredKey) && <CredentialLink credKey={str(r.CredKey)} />}</Td>
-                  <Td>{detailOf(r)}</Td>
+                  <Td>
+                    {detailOf(r)}
+                    <RecordNotes r={r} />
+                  </Td>
                 </tr>
                 {isOpen && (
                   <tr>
@@ -187,7 +191,13 @@ export function RecordDetail({ record }: { record: AuditRecord }) {
           <Fragment key={n}>
             <dt className="font-medium text-ink-600 dark:text-ink-300">{n}</dt>
             <dd className="font-mono break-all">
-              {v !== null && typeof v === 'object' ? <pre className="whitespace-pre-wrap">{JSON.stringify(v, null, 2)}</pre> : str(v)}
+              {n === 'Opening' && typeof v === 'string' ? (
+                <Opening hex={v} protocol={str(record.OpeningProtocol)} />
+              ) : v !== null && typeof v === 'object' ? (
+                <pre className="whitespace-pre-wrap">{JSON.stringify(v, null, 2)}</pre>
+              ) : (
+                str(v)
+              )}
             </dd>
           </Fragment>
         );
