@@ -410,29 +410,39 @@ func Peers(ctx context.Context, db AggDB, w Window) ([]PeerRow, error) {
 	return out, nil
 }
 
-// Identities computes the audit_identity_daily rows of a window: per identity, its records by
-// Type and Outcome, and the peers and daemons it was seen at.
+// Identities computes the audit_identity_daily rows of a window: per identity a record names, and
+// how it was established (ingest.RecordIdentity: the authenticated Identity, else the Actor), its
+// records by Type and Outcome, and the peers and daemons it was seen at. A name established both
+// ways has a row for each.
 func Identities(ctx context.Context, db AggDB, w Window) ([]IdentityRow, error) {
-	c := and(w.Constraint(), defined(ingest.AttrIdentity))
-	totals, counts, err := countsBy(ctx, db, c, ingest.AttrIdentity, false)
-	if err != nil {
-		return nil, err
+	var out []IdentityRow
+	for _, rule := range ingest.IdentityRules() {
+		c := and(w.Constraint(), ingest.IdentityConstraint(rule))
+		totals, counts, err := countsBy(ctx, db, c, rule.Attr, false)
+		if err != nil {
+			return nil, err
+		}
+		peers, err := namesBy(ctx, db, c, []string{rule.Attr}, ingest.AttrPeerHost)
+		if err != nil {
+			return nil, err
+		}
+		daemons, err := namesBy(ctx, db, c, []string{rule.Attr}, ingest.AttrSource)
+		if err != nil {
+			return nil, err
+		}
+		for k, t := range totals {
+			out = append(out, IdentityRow{Identity: k, EstablishedBy: rule.EstablishedBy, Totals: *t, Counts: counts[k],
+				Peers: names(peers, k), Daemons: names(daemons, k)})
+		}
 	}
-	peers, err := namesBy(ctx, db, c, []string{ingest.AttrIdentity}, ingest.AttrPeerHost)
-	if err != nil {
-		return nil, err
+	if out == nil {
+		out = []IdentityRow{}
 	}
-	daemons, err := namesBy(ctx, db, c, []string{ingest.AttrIdentity}, ingest.AttrSource)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]IdentityRow, 0, len(totals))
-	for k, t := range totals {
-		out = append(out, IdentityRow{Identity: k, Totals: *t, Counts: counts[k], Peers: names(peers, k), Daemons: names(daemons, k)})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Identity < out[j].Identity })
+	sort.Slice(out, func(i, j int) bool { return identityKey(out[i]) < identityKey(out[j]) })
 	return out, nil
 }
+
+func identityKey(r IdentityRow) string { return r.Identity + "\x1f" + r.EstablishedBy }
 
 // Credentials computes the audit_credential_daily rows of a window: per credential, its uses,
 // the hosts and daemons it was used at, and the users it was used as. constraint, when set,

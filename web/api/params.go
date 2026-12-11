@@ -38,19 +38,21 @@ type Param struct {
 var paramDocs = map[string]string{
 	"since": "Start of the window: an RFC 3339 time, or a duration back from now such as 90m, 24h, 7d or 2w. " +
 		"Empty or 0 is the whole history.",
-	"until":      "End of the window, in the same forms as since. Empty is now.",
-	"mode":       "How to answer the window: auto (the default), raw (raw records) or summary (daily summaries).",
-	"limit":      fmt.Sprintf("Rows per page (default %d).", query.DefaultLimit),
-	"cursor":     "The next value of a previous page, to read the page after it.",
-	"by":         "Group by peer host (peer, the default) or by identity (user).",
-	"bucket":     "Bucket width: hour (the default) or day.",
-	"ref":        "The SessionRef: a keyed hash of the session id, the same on both ends of the session.",
-	"id":         "A token's jti, a certificate's SHA-256 fingerprint, or a CredKey (jti:..., cert:..., key:<issuer>#<kid>).",
-	"query":      "Words that must all match: word, prefix*, \"a phrase\", -excluded.",
-	"field":      "Attributes searched: all (the default), identity, credential or error.",
-	"types":      "Record types to keep, for example auth.attempt or authz.denied. Repeat the parameter or separate with commas.",
-	"peer":       "Only this peer host.",
-	"identity":   "Only this identity.",
+	"until":    "End of the window, in the same forms as since. Empty is now.",
+	"mode":     "How to answer the window: auto (the default), raw (raw records) or summary (daily summaries).",
+	"limit":    fmt.Sprintf("Rows per page (default %d).", query.DefaultLimit),
+	"cursor":   "The next value of a previous page, to read the page after it.",
+	"by":       "Group by peer host (peer, the default) or by identity (user).",
+	"bucket":   "Bucket width: hour (the default) or day.",
+	"ref":      "The SessionRef: a keyed hash of the session id, the same on both ends of the session.",
+	"id":       "A token's jti, a certificate's SHA-256 fingerprint, or a CredKey (jti:..., cert:..., key:<issuer>#<kid>).",
+	"query":    "Words that must all match: word, prefix*, \"a phrase\", -excluded.",
+	"field":    "Attributes searched: all (the default), identity, credential or error.",
+	"types":    "Record types to keep, for example auth.attempt or authz.denied. Repeat the parameter or separate with commas.",
+	"peer":     "Only this peer host.",
+	"identity": "Only this identity.",
+	"establishedBy": "Only identities established this way: authentication (the user, else the identity " +
+		"authentication established) or actor (the actor an application named, on a record with no authenticated identity).",
 	"actor":      "Only events by this actor.",
 	"onBehalfOf": "Only events on behalf of this identity.",
 	"filter":     "Inventory filter terms, all of which must hold: condor<24.0.5, condor:24.0, go>=v0.30, os:el8, arch=aarch64, subsys=schedd, or a word.",
@@ -77,13 +79,14 @@ var paramDocs = map[string]string{
 }
 
 var paramEnums = map[string][]string{
-	"mode":     {query.ModeAuto, query.ModeRaw, query.ModeSummary},
-	"by":       {"peer", "user"},
-	"bucket":   {query.BucketHour, query.BucketDay},
-	"field":    {query.FieldAll, query.FieldIdentity, query.FieldCredential, query.FieldError},
-	"kind":     {"appear", "disappear", "version", "os"},
-	"order":    {query.OrderAsc, query.OrderDesc},
-	"protocol": query.Protocols(),
+	"mode":          {query.ModeAuto, query.ModeRaw, query.ModeSummary},
+	"by":            {"peer", "user"},
+	"establishedBy": {query.EstablishedByAuthentication, query.EstablishedByActor},
+	"bucket":        {query.BucketHour, query.BucketDay},
+	"field":         {query.FieldAll, query.FieldIdentity, query.FieldCredential, query.FieldError},
+	"kind":          {"appear", "disappear", "version", "os"},
+	"order":         {query.OrderAsc, query.OrderDesc},
+	"protocol":      query.Protocols(),
 }
 
 // sortable is a request whose listing can be sorted: the columns it sorts by, its default first.

@@ -1,11 +1,12 @@
 'use client';
 
 import { useAPI } from '@/lib/api';
-import type { CredentialRow, CredentialsResult, EventsResult, IdentitiesResult, SessionRow, SessionsResult } from '@/lib/types';
+import type { CredentialRow, CredentialsResult, EventsResult, IdentitiesResult, IdentityRow, SessionRow, SessionsResult } from '@/lib/types';
 import { formatCount, formatTime, fromNanos } from '@/lib/format';
 import { credentialsHref, eventsHref, sessionsHref } from '@/lib/links';
 import { useURLFilters } from '@/lib/url';
 import { credentialColumns, sessionColumns } from '@/lib/columns';
+import { establishedByNote } from '@/lib/labels';
 import { useClientSort, type SortSpec } from '@/lib/sort';
 import { BasisNote } from '@/components/Basis';
 import { Button, TextField, Toolbar, WindowControls } from '@/components/Controls';
@@ -28,14 +29,15 @@ export default function Identity() {
   const creds = useAPI<CredentialsResult>(id ? 'credentials' : null, { identity: id, since, limit: 20 });
   const events = useAPI<EventsResult>(id ? 'events' : null, { identity: id, since, limit: 25 });
   const acted = useAPI<EventsResult>(id ? 'events' : null, { actor: id, since, limit: 1 });
-  const row = summary.data?.rows?.[0];
+  const rows = summary.data?.rows ?? [];
   const sessionOrder = useClientSort(sessionSort);
   const credentialOrder = useClientSort(credentialSort);
   return (
     <>
       <PageHeader title={id ? `Identity ${id}` : 'Identity'}>
         One identity across the pool: its records, failures and denials, the peers and daemons it was seen at, its
-        sessions and credentials, and its latest records.
+        sessions and credentials, and its latest records. The identity is one authentication established, or one an
+        application named as the actor of an event with no authenticated identity; the summary counts each apart.
       </PageHeader>
       <Toolbar key={key} onSubmit={(f) => set({ since, id: String(f.get('id') ?? '') })}>
         <TextField label="Identity" name="id" defaultValue={id} placeholder="alice@example.org" wide />
@@ -50,40 +52,10 @@ export default function Identity() {
             <ErrorBox error={summary.error} />
             {summary.loading ? (
               <Loading />
-            ) : !row ? (
+            ) : rows.length === 0 ? (
               summary.data && <Empty>No records name this identity in the window.</Empty>
             ) : (
-              <dl className="grid grid-cols-1 gap-x-6 gap-y-1 text-sm sm:grid-cols-[max-content_1fr]">
-                <dt className="text-ink-500">Records</dt>
-                <dd>
-                  <EventsLink filter={{ identity: id, since }}>{formatCount(row.records)}</EventsLink> (
-                  <EventsLink filter={{ identity: id, since, outcome: 'failure' }}>{formatCount(row.failures)} failures</EventsLink>,{' '}
-                  <EventsLink filter={{ identity: id, since, outcome: 'denied' }}>{formatCount(row.denials)} denials</EventsLink>)
-                </dd>
-                <dt className="text-ink-500">First and last seen</dt>
-                <dd>
-                  {formatTime(fromNanos(row.first))} → {formatTime(fromNanos(row.last))}
-                </dd>
-                <dt className="text-ink-500">Peers</dt>
-                <dd className="font-mono text-xs">
-                  <NameLinks names={row.peers} href={(p) => eventsHref({ identity: id, peer: p, since })} />
-                </dd>
-                <dt className="text-ink-500">Daemons</dt>
-                <dd>
-                  <NameLinks names={row.daemons} href={(d) => eventsHref({ identity: id, source: d, since })} />
-                </dd>
-                <dt className="text-ink-500">By type and outcome</dt>
-                <dd>
-                  {(row.counts ?? []).map((c, i) => (
-                    <span key={`${c.type}|${c.outcome}`}>
-                      {i > 0 && ', '}
-                      <EventsLink filter={{ identity: id, since, type: c.type, outcome: c.outcome }}>
-                        {c.type} {c.outcome}: {formatCount(c.records)}
-                      </EventsLink>
-                    </span>
-                  ))}
-                </dd>
-              </dl>
+              rows.map((row) => <IdentitySummary key={`${row.identity}|${row.establishedBy}`} id={id} since={since} row={row} />)
             )}
             {(acted.data?.records ?? []).length > 0 && (
               <p className="text-sm">
@@ -184,5 +156,47 @@ export default function Identity() {
         </>
       )}
     </>
+  );
+}
+
+/** IdentitySummary is an identity's records established one way. */
+function IdentitySummary({ id, since, row }: { id: string; since: string; row: IdentityRow }) {
+  const of = { identity: id, establishedBy: row.establishedBy, since };
+  return (
+    <dl className="grid grid-cols-1 gap-x-6 gap-y-1 text-sm sm:grid-cols-[max-content_1fr]">
+      <dt className="text-ink-500">Established by</dt>
+      <dd>
+        {row.establishedBy}: <span className="text-ink-500">{establishedByNote[row.establishedBy]}</span>
+      </dd>
+      <dt className="text-ink-500">Records</dt>
+      <dd>
+        <EventsLink filter={of}>{formatCount(row.records)}</EventsLink> (
+        <EventsLink filter={{ ...of, outcome: 'failure' }}>{formatCount(row.failures)} failures</EventsLink>,{' '}
+        <EventsLink filter={{ ...of, outcome: 'denied' }}>{formatCount(row.denials)} denials</EventsLink>)
+      </dd>
+      <dt className="text-ink-500">First and last seen</dt>
+      <dd>
+        {formatTime(fromNanos(row.first))} → {formatTime(fromNanos(row.last))}
+      </dd>
+      <dt className="text-ink-500">Peers</dt>
+      <dd className="font-mono text-xs">
+        <NameLinks names={row.peers} href={(p) => eventsHref({ ...of, peer: p })} />
+      </dd>
+      <dt className="text-ink-500">Daemons</dt>
+      <dd>
+        <NameLinks names={row.daemons} href={(d) => eventsHref({ ...of, source: d })} />
+      </dd>
+      <dt className="text-ink-500">By type and outcome</dt>
+      <dd>
+        {(row.counts ?? []).map((c, i) => (
+          <span key={`${c.type}|${c.outcome}`}>
+            {i > 0 && ', '}
+            <EventsLink filter={{ ...of, type: c.type, outcome: c.outcome }}>
+              {c.type} {c.outcome}: {formatCount(c.records)}
+            </EventsLink>
+          </span>
+        ))}
+      </dd>
+    </dl>
   );
 }

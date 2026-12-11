@@ -6,16 +6,18 @@ import type { IdentitiesResult, IdentityRow } from '@/lib/types';
 import { formatCount, formatTime, fromNanos } from '@/lib/format';
 import { count, names, text, time, useURLSort, type SortSpec } from '@/lib/sort';
 import { BasisNote } from '@/components/Basis';
-import { Button, TextField, Toolbar, WindowControls } from '@/components/Controls';
+import { Button, Select, TextField, Toolbar, WindowControls } from '@/components/Controls';
 import { Pager, useCursors } from '@/components/Pager';
 import { PageHeader } from '@/components/Shell';
 import { Empty, ErrorBox, Loading } from '@/components/States';
 import { EventsLink, IdentityLink, NameLinks } from '@/components/Links';
 import { Table, Td, Th } from '@/components/Table';
 import { eventsHref } from '@/lib/links';
+import { establishedByNote } from '@/lib/labels';
 
 const columns = {
   identity: text<IdentityRow>((r) => r.identity),
+  establishedBy: text<IdentityRow>((r) => r.establishedBy),
   records: count<IdentityRow>((r) => r.records),
   failures: count<IdentityRow>((r) => r.failures),
   denials: count<IdentityRow>((r) => r.denials),
@@ -31,15 +33,26 @@ export default function Identities() {
   const [since, setSince] = useState('24h');
   const [mode, setMode] = useState('auto');
   const [identity, setIdentity] = useState('');
+  const [establishedBy, setEstablishedBy] = useState('');
   const sort = useURLSort(sortSpec);
   const [cursors, setCursors] = useCursors(sort.key);
-  const res = useAPI<IdentitiesResult>('identities', { since, mode, identity, ...sort.params, cursor: cursors[cursors.length - 1], limit: 100 });
+  const res = useAPI<IdentitiesResult>('identities', {
+    since,
+    mode,
+    identity,
+    establishedBy,
+    ...sort.params,
+    cursor: cursors[cursors.length - 1],
+    limit: 100,
+  });
   const rows = res.data?.rows ?? [];
   return (
     <>
       <PageHeader title="Identities">
-        Each identity the records name (the user, else the identity authentication established): its records, failures
-        and denials, and the peers and daemons it was seen at. Most failures and denials first.
+        Each identity the records name, and how it was established: by authentication (the user, else the identity
+        authentication established), or by an application that named it as the actor of an event with no authenticated
+        identity. A name established both ways has a row for each. Its records, failures and denials, and the peers and
+        daemons it was seen at. Most failures and denials first.
       </PageHeader>
       <Toolbar
         onSubmit={(f) => {
@@ -49,6 +62,16 @@ export default function Identities() {
       >
         <WindowControls since={since} setSince={(v) => (setCursors(['']), setSince(v))} mode={mode} setMode={setMode} />
         <TextField label="Identity" name="identity" placeholder="alice@example.org" />
+        <Select
+          label="Established by"
+          value={establishedBy}
+          onChange={(v) => (setCursors(['']), setEstablishedBy(v))}
+          options={[
+            { value: '', label: 'Either' },
+            { value: 'authentication', label: 'Authentication' },
+            { value: 'actor', label: 'Actor' },
+          ]}
+        />
         <Button>Filter</Button>
       </Toolbar>
       <BasisNote basis={res.data?.basis} />
@@ -63,6 +86,7 @@ export default function Identities() {
             <thead>
               <tr>
                 <Th sort={sort.th('identity')}>Identity</Th>
+                <Th sort={sort.th('establishedBy')}>Established by</Th>
                 <Th num sort={sort.th('records')}>
                   Records
                 </Th>
@@ -78,33 +102,40 @@ export default function Identities() {
               </tr>
             </thead>
             <tbody>
-              {rows.map((r) => (
-                <tr key={r.identity}>
-                  <Td mono>{r.identity ? <IdentityLink id={r.identity} since={since} /> : <span className="text-ink-400">(none recorded)</span>}</Td>
-                  <Td num>{r.identity ? <EventsLink filter={{ identity: r.identity, since }}>{formatCount(r.records)}</EventsLink> : formatCount(r.records)}</Td>
-                  <Td num>
-                    {r.identity && r.failures ? (
-                      <EventsLink filter={{ identity: r.identity, since, outcome: 'failure' }}>{formatCount(r.failures)}</EventsLink>
-                    ) : (
-                      formatCount(r.failures)
-                    )}
-                  </Td>
-                  <Td num>
-                    {r.identity && r.denials ? (
-                      <EventsLink filter={{ identity: r.identity, since, outcome: 'denied' }}>{formatCount(r.denials)}</EventsLink>
-                    ) : (
-                      formatCount(r.denials)
-                    )}
-                  </Td>
-                  <Td mono>
-                    <NameLinks names={r.peers} href={(p) => eventsHref({ identity: r.identity, peer: p, since })} />
-                  </Td>
-                  <Td>
-                    <NameLinks names={r.daemons} href={(d) => eventsHref({ identity: r.identity, source: d, since })} />
-                  </Td>
-                  <Td>{formatTime(fromNanos(r.last))}</Td>
-                </tr>
-              ))}
+              {rows.map((r) => {
+                // The records behind a row: those naming the identity, established the row's way.
+                const of = { identity: r.identity, establishedBy: r.establishedBy, since };
+                return (
+                  <tr key={`${r.identity}|${r.establishedBy}`}>
+                    <Td mono>{r.identity ? <IdentityLink id={r.identity} since={since} /> : <span className="text-ink-400">(none recorded)</span>}</Td>
+                    <Td>
+                      <span title={establishedByNote[r.establishedBy]}>{r.establishedBy}</span>
+                    </Td>
+                    <Td num>{r.identity ? <EventsLink filter={of}>{formatCount(r.records)}</EventsLink> : formatCount(r.records)}</Td>
+                    <Td num>
+                      {r.identity && r.failures ? (
+                        <EventsLink filter={{ ...of, outcome: 'failure' }}>{formatCount(r.failures)}</EventsLink>
+                      ) : (
+                        formatCount(r.failures)
+                      )}
+                    </Td>
+                    <Td num>
+                      {r.identity && r.denials ? (
+                        <EventsLink filter={{ ...of, outcome: 'denied' }}>{formatCount(r.denials)}</EventsLink>
+                      ) : (
+                        formatCount(r.denials)
+                      )}
+                    </Td>
+                    <Td mono>
+                      <NameLinks names={r.peers} href={(p) => eventsHref({ ...of, peer: p })} />
+                    </Td>
+                    <Td>
+                      <NameLinks names={r.daemons} href={(d) => eventsHref({ ...of, source: d })} />
+                    </Td>
+                    <Td>{formatTime(fromNanos(r.last))}</Td>
+                  </tr>
+                );
+              })}
             </tbody>
           </Table>
           <Pager cursors={cursors} setCursors={setCursors} next={res.data?.next} total={res.data?.total} shown={rows.length} />
