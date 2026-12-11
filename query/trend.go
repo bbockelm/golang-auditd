@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/bbockelm/golang-auditd/store"
@@ -17,20 +18,24 @@ const (
 
 // FailedAuthTrendRequest asks for failures over time: failed handshakes, failed authentication
 // attempts and refused commands per hour or per day (Bucket, default "hour"). It is read from
-// audit_hourly, so Mode "raw" is refused.
+// audit_hourly, so Mode "raw" is refused. Protocol counts only the failed handshakes whose opening
+// bytes were read as that protocol.
 type FailedAuthTrendRequest struct {
 	Window
-	Bucket string `json:"bucket,omitempty"`
+	Bucket   string `json:"bucket,omitempty"`
+	Protocol string `json:"protocol,omitempty"`
 }
 
 // TrendPoint is one bucket's failures. Start is the bucket's start; a bucket with no failures is
-// present with zero counts.
+// present with zero counts. The counts include events the sources' rate limits only counted;
+// RateLimited is how many of Total those are.
 type TrendPoint struct {
-	Start     time.Time `json:"start"`
-	Handshake int64     `json:"handshake"`
-	Auth      int64     `json:"auth"`
-	Authz     int64     `json:"authz"`
-	Total     int64     `json:"total"`
+	Start       time.Time `json:"start"`
+	Handshake   int64     `json:"handshake"`
+	Auth        int64     `json:"auth"`
+	Authz       int64     `json:"authz"`
+	Total       int64     `json:"total"`
+	RateLimited int64     `json:"rateLimited,omitempty"`
 }
 
 // FailedAuthTrendResult is the failures per bucket, oldest first.
@@ -77,10 +82,11 @@ func (q *Querier) FailedAuthTrend(ctx context.Context, req FailedAuthTrendReques
 	if err != nil {
 		return nil, err
 	}
+	protocol := strings.ToLower(strings.TrimSpace(req.Protocol))
 	byStart := map[int64]*FailedAuthCount{}
 	for _, r := range rows {
 		kind := failureKind(r.Type, r.Outcome)
-		if kind == "" {
+		if kind == "" || protocol != "" && r.Opening != protocol {
 			continue
 		}
 		start := summary.PeriodOf(time.Unix(r.Period, 0), width).Unix()
@@ -89,7 +95,7 @@ func (q *Querier) FailedAuthTrend(ctx context.Context, req FailedAuthTrendReques
 			c = &FailedAuthCount{}
 			byStart[start] = c
 		}
-		c.add(kind, r.Records)
+		c.addEvents(kind, r.Records, r.RateLimited)
 	}
 	from := b.From
 	if from.IsZero() {
@@ -109,7 +115,7 @@ func (q *Querier) FailedAuthTrend(ctx context.Context, req FailedAuthTrendReques
 	for t := from; t.Before(until); t = t.Add(width) {
 		p := TrendPoint{Start: t}
 		if c := byStart[t.Unix()]; c != nil {
-			p.Handshake, p.Auth, p.Authz, p.Total = c.Handshake, c.Auth, c.Authz, c.Total
+			p.Handshake, p.Auth, p.Authz, p.Total, p.RateLimited = c.Handshake, c.Auth, c.Authz, c.Total, c.RateLimited
 		}
 		res.Points = append(res.Points, p)
 	}

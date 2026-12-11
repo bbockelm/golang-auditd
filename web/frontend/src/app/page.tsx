@@ -15,6 +15,8 @@ import { PageHeader, Section } from '@/components/Shell';
 import { Empty, ErrorBox, Loading } from '@/components/States';
 import { SortNote, Table, Td, Th } from '@/components/Table';
 import { TrendChart } from '@/components/TrendChart';
+import { OpeningBadges, OpeningsSection } from '@/components/Openings';
+import { RateLimitedNote } from '@/components/Opening';
 
 const overviewWindows = [
   { value: '24h', label: 'Last 24 hours', bucket: 'hour' },
@@ -69,6 +71,8 @@ export default function Overview() {
         )}
       </Section>
 
+      <OpeningsSection since={since} />
+
       <div className="grid gap-6 lg:grid-cols-2">
         <Section title="Top peers by failures">
           <BasisNote basis={peers.data?.basis} />
@@ -105,6 +109,7 @@ export default function Overview() {
                       ) : (
                         <span className="text-ink-400">(no peer recorded)</span>
                       )}
+                      <OpeningBadges openings={r.openings} since={since} />
                     </Td>
                     <Td num>{formatCount(r.handshake)}</Td>
                     <Td num>{formatCount(r.auth)}</Td>
@@ -115,6 +120,7 @@ export default function Overview() {
                       ) : (
                         formatCount(r.total)
                       )}
+                      <RateLimitedNote total={r.total} rateLimited={r.rateLimited} />
                     </Td>
                   </tr>
                 ))}

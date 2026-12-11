@@ -19,6 +19,7 @@ export interface EventFilters {
   session?: string;
   credential?: string;
   text?: string;
+  protocol?: string;
 }
 
 /** eventsHref is the events page filtered to f. */

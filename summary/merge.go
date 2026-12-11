@@ -21,6 +21,7 @@ func mergeCounts(a, b []Count) []Count {
 		k := c.Type + "\x1f" + c.Outcome + "\x1f" + c.Reason
 		if i, ok := idx[k]; ok {
 			out[i].Records += c.Records
+			out[i].RateLimited += c.RateLimited
 		} else {
 			idx[k] = len(out)
 			out = append(out, c)
@@ -45,11 +46,12 @@ func mergeBy[T any](rows []T, key func(T) string, merge func(*T, T)) []T {
 	return out
 }
 
-// MergeHourly joins hourly rows by (Type, Outcome, Reason, Subsys, Host).
+// MergeHourly joins hourly rows by (Type, Outcome, Reason, Subsys, Host, OpeningProtocol).
 func MergeHourly(rows []HourlyRow) []HourlyRow {
 	out := mergeBy(rows, hourlyKey, func(a *HourlyRow, b HourlyRow) {
 		a.Records += b.Records
 		a.Events += b.Events
+		a.RateLimited += b.RateLimited
 	})
 	for i := range out {
 		out[i].Period = 0
@@ -61,8 +63,10 @@ func MergeHourly(rows []HourlyRow) []HourlyRow {
 func MergePeers(rows []PeerRow) []PeerRow {
 	out := mergeBy(rows, func(r PeerRow) string { return r.PeerHost }, func(a *PeerRow, b PeerRow) {
 		a.add(b.Totals)
+		a.RateLimited += b.RateLimited
 		a.Counts = mergeCounts(a.Counts, b.Counts)
 		a.Identities.Add(b.Identities)
+		a.Openings = mergeOpenings(a.Openings, b.Openings)
 	})
 	for i := range out {
 		out[i].Period = 0

@@ -27,6 +27,7 @@ const defaults = {
   session: '',
   credential: '',
   text: '',
+  protocol: '',
 };
 
 type Key = keyof typeof defaults;
@@ -45,6 +46,7 @@ const fields: { name: Key; label: string; placeholder?: string; wide?: boolean }
   { name: 'onBehalfOf', label: 'On behalf of' },
   { name: 'session', label: 'SessionRef' },
   { name: 'credential', label: 'Credential', placeholder: 'jti, fingerprint or CredKey' },
+  { name: 'protocol', label: 'Opening protocol', placeholder: 'tls  http  ssh' },
   { name: 'text', label: 'Text', placeholder: 'words that must all match', wide: true },
 ];
 

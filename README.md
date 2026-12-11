@@ -296,8 +296,27 @@ AUDITD_SOURCE_AP9BRIDGE_DAEMON_NAME = ap9.example.org
 | `Identity` | `User`, else `AuthenticatedAs`. |
 | `CredKey` | The credential: `jti:<Jti>`, else `cert:<CertSHA256>` (lowercase hex, no colons), else `key:<Issuer>#<KeyId>`. |
 | `CredIssuer`, `CredSubject`, `CredKeyId`, `CredJti`, `CredCertSHA256`, `CredCertSubject`, `CredCertIssuer` | Copies of the nested `Credential` ad's attributes. |
+| `OpeningProtocol` | On a `handshake.failed` record with an `Opening` (the first bytes, at most eight, of a client that did not send a CEDAR command, in hex): the protocol those bytes begin, below. |
+| `DroppedKinds` | On an `audit.dropped` record with `Reason` `rate_limited`: the `<Type>/<Reason>` of each entry of `Dropped`, sorted, comma separated. |
 
-The derived attributes are flat strings, so the HTCondorDB indexes, groups and searches them. Rows stored by an earlier auditd lack them; the summaries count those rows under no peer, identity or credential.
+The derived attributes are flat strings, so the HTCondorDB indexes, groups and searches them. Rows stored by an earlier auditd lack them; the summaries count those rows under no peer, identity or credential, and read the `Dropped` list of an `audit.dropped` record without `DroppedKinds` row by row.
+
+`OpeningProtocol` is the first of these that matches the opening bytes:
+
+| Protocol | Opening |
+|---|---|
+| `tls` | `16 03` (a TLS record), or an SSLv2-format ClientHello |
+| `http2-preface` | `PRI * HTTP/2.0` |
+| `http` | an HTTP method and a space: `GET `, `POST `, `HEAD `, `PUT `, `DELETE `, `OPTIONS `, `CONNECT `, `PATCH `, `TRACE ` |
+| `ssh` | `SSH-` |
+| `rdp` | `03 00` (TPKT) with, given six bytes, an X.224 connection request |
+| `smb` | a NetBIOS session header and `FF SMB` or `FE SMB` |
+| `cedar` | a CEDAR frame header (end flag 0 or 1, a length up to 1 MiB): a CEDAR client whose command never completed |
+| `redis` | a RESP array (`*1\r\n...`), or an inline `PING` or `INFO` |
+| `other-text` | printable ASCII, tab, CR and LF |
+| `other-binary` | anything else |
+
+It is derived as the record is stored, so it can be counted by the HTCondorDB: an `Opening` is the peer's own bytes, and grouping by them would make a row of every random opening.
 
 A record is identified by (`Source`, `StreamId`, `Seq`). auditd adds rows of its own, each identified by (`Source`, `StreamId`, `CheckKey`): two different events never share a key, and the same event processed again has the same one.
 
@@ -313,7 +332,7 @@ A record is identified by (`Source`, `StreamId`, `Seq`). auditd adds rows of its
 - identity: `Address`, `Host`, `Subsys`, `DaemonName`, `Static`;
 - status: `State` (`connecting`, `catching_up`, `following`, `error`, `duplicate`, `absent`), `DuplicateOf`, `Connected`, `LagRecords`, `LastError`, `LastErrorTime`, `LastConnected`, `UpdateTime`;
 - the cursor: `StreamId`, `AppliedSeq`, `LastLineHash` (the next record's expected `PrevHash`), `RotationSeq`, `RotationExpectStart`, `FileFirstSeq`, `FileHashState` (the open file's hash so far), `HeadSeq`, `OldestSeq`, `LastRecordTime`;
-- counts: `Records`, `Gaps`, `GapRecords`, `ChainBreaks`, `StreamChanges`.
+- counts: `Records`, `Gaps`, `GapRecords`, `ChainBreaks`, `StreamChanges`; and the events the source counted in its `audit.dropped` records without recording them: `RateLimited` (kept out by its rate limit), `QueueDropped` (dropped by its full queue) and `WriteLost` (lost to failed writes).
 
 ### Delivery
 
@@ -375,8 +394,8 @@ auditd keeps per-period summaries of the `audit` archive. They hold counts and f
 
 | Table | One row per | Holds |
 |---|---|---|
-| `audit_hourly` | hour, `Type`, `Outcome`, `Reason`, `Subsys`, `Host` | `Records`, and `Events` (records weighted by `SampleWeight`) |
-| `audit_peer_daily` | day, `PeerHost` | `Records`, `Failures`, `Denials`, `First`, `Last`; `Counts` by `Type`, `Outcome` and `Reason`; `Identities` seen from the peer |
+| `audit_hourly` | hour, `Type`, `Outcome`, `Reason`, `Subsys`, `Host`, `OpeningProtocol` | `Records`; `RateLimited` (events counted in `audit.dropped` records, not recorded); and `Events` (records weighted by `SampleWeight`, plus `RateLimited`) |
+| `audit_peer_daily` | day, `PeerHost` | `Records`, `Failures`, `Denials`, `First`, `Last`, `RateLimited`; `Counts` by `Type`, `Outcome` and `Reason`, each with its `Records` and `RateLimited`; `Openings`, failed handshakes by `OpeningProtocol`; `Identities` seen from the peer |
 | `audit_identity_daily` | day, `Identity` | the same totals; `Counts` by `Type` and `Outcome`; `Peers` and `Daemons` (sources) |
 | `audit_credential_daily` | day, `CredKey` | the totals; `Issuer`, `Subject`, `KeyId`, `Jti`, `CertSHA256`, `CertSubject`; `Hosts`, `Daemons`, `Users` |
 | `audit_session_index` | day, `SessionRef` | the totals; `Identity`; `CreatingPeer`; `Peers`; `Daemons`; `Resumptions`, `ResumeFailures`; `Ended`, `EndedReason`; `ResumedElsewhere` and `ElsewherePeers` |
@@ -388,6 +407,7 @@ auditd keeps per-period summaries of the `audit` archive. They hold counts and f
 - **Catch-up and idempotence.** A period is recomputed whole from the archive and its rows replaced. Each run finds the periods holding rows stored since the last run (by `IngestTime`, less 10 minutes for appends in flight) and adds them to the pending set in `audit_rollup_state`; pending periods are recomputed newest first, at most 96 per table per run. The open period is recomputed whenever records arrive; a closed one only when records for it arrive late, as when a source is caught up after downtime. A restarted auditd carries on from `audit_rollup_state`.
 - A pending period that starts before `AUDITD_MAX_AGE` and already has rows is not recomputed (it is logged and counted in `Skipped`): the archive may no longer hold all of it.
 - `CoveredThrough` is the start of the last run that left nothing pending. Records stored since are not in the summaries yet.
+- **Rate-limited events.** A source records failures and denials of unauthenticated peers at a limited rate per peer host and `Reason`, and counts the rest in `audit.dropped` records (`Reason` `rate_limited`) naming the peer. The summaries count those events as having occurred: in `audit_hourly` by their `Type` and `Reason` (`Outcome` `denied` for `authz.denied`, else `failure`), and in `audit_peer_daily` in the peer's `Failures`, `Denials` and `Counts`, with `RateLimited` saying how many were not recorded. The `audit.dropped` records themselves are not among a peer's `Records`. They are counted in the period of the `audit.dropped` record's `Time`, each once: the archive holds each record once, however often a source is read. Their opening bytes were not kept, so they have no `OpeningProtocol`. Peers past the number a source tracks share one count under the peer `*`.
 
 ### Summaries or raw records
 
@@ -464,8 +484,8 @@ With `AUDITD_HTTP_ADDRESS` set, auditd serves on one HTTPS listener:
 
 | Path | |
 |---|---|
-| `/` | The web interface: overview (failed authentication over time, top peers by failures, sources, coverage gaps), events (raw records, newest first, filtered by window, type, outcome, host, source, subsystem, identity, peer, actor, session or credential; each row opens to the whole record), search, sessions and a session's timeline, credentials and one credential, identities and one identity (its sessions, credentials, peers, daemons and latest records), actors, sessions resumed elsewhere, inventory (versions with filters such as `condor<24.0.5`, coverage, changes) and sources. Identities, peers, sessions, credentials, hosts and sources link to the views filtered to them; filters are kept in the page's query string. Every table sorts by any column: a paged listing is sorted whole by the server, and the sort is kept in the query string with the filters; raw records (events, search, inventory changes) sort by time across pages, and by other columns within the page shown. Read-only. Every view says what it was read from: raw records, a summary (and the time it covers records through), or a table. |
-| `/api/v1/<endpoint>` | JSON, one GET endpoint per `query.Querier` method: `failed-auth`, `failed-auth-trend`, `session`, `sessions`, `credential`, `credentials`, `sources`, `search`, `events`, `record`, `peers`, `identities`, `actors`, `resumed-elsewhere`, `versions`, `coverage`, `changes`, `text-indexes`. Query parameters are the request's fields (`since=24h`, `by=user`, `limit=50`, ...); the answer is the result, `basis` included. Listings take `sort` (a column; the OpenAPI document lists each endpoint's, its default first) and `order` (`asc` or `desc`), applied before paging; a cursor holds only for the sort it came with. Raw records sort by `time` only. Times are RFC 3339, or durations back from now (`90m`, `24h`, `7d`, `2w`). A request the query refuses is 400; a failing HTCondorDB 502; past the deadline 504; too many queries running 503. |
+| `/` | The web interface: overview (failed authentication over time, openings by protocol, top peers by failures with their openings and rate-limited counts, sources, coverage gaps), events (raw records, newest first, filtered by window, type, outcome, host, source, subsystem, identity, peer, actor, session, credential or opening protocol; each row opens to the whole record, and a failed handshake's opening bytes show as hex, as ASCII and as the protocol read in them), openings (failed handshakes by opening protocol, and the peers that sent them), search, sessions and a session's timeline, credentials and one credential, identities and one identity (its sessions, credentials, peers, daemons and latest records), actors, sessions resumed elsewhere, inventory (versions with filters such as `condor<24.0.5`, coverage, changes) and sources. Identities, peers, sessions, credentials, hosts and sources link to the views filtered to them; filters are kept in the page's query string. Every table sorts by any column: a paged listing is sorted whole by the server, and the sort is kept in the query string with the filters; raw records (events, search, inventory changes) sort by time across pages, and by other columns within the page shown. Read-only. Every view says what it was read from: raw records, a summary (and the time it covers records through), or a table. |
+| `/api/v1/<endpoint>` | JSON, one GET endpoint per `query.Querier` method: `failed-auth`, `failed-auth-trend`, `session`, `sessions`, `credential`, `credentials`, `sources`, `search`, `events`, `record`, `peers`, `openings`, `identities`, `actors`, `resumed-elsewhere`, `versions`, `coverage`, `changes`, `text-indexes`. Query parameters are the request's fields (`since=24h`, `by=user`, `limit=50`, ...); the answer is the result, `basis` included. Listings take `sort` (a column; the OpenAPI document lists each endpoint's, its default first) and `order` (`asc` or `desc`), applied before paging; a cursor holds only for the sort it came with. Raw records sort by `time` only. Times are RFC 3339, or durations back from now (`90m`, `24h`, `7d`, `2w`). A request the query refuses is 400; a failing HTCondorDB 502; past the deadline 504; too many queries running 503. |
 | `/api/v1/openapi.json` | The API as an OpenAPI 3.1 document. |
 | `/mcp` | MCP over Streamable HTTP: one read-only tool per endpoint (`failed_auth`, `session`, `search`, ...), with input schemas from the request fields and output schemas from the results. |
 | `/auth/login`, `/auth/callback`, `/auth/logout`, `/auth/whoami` | Browser sign-in at the OpenID provider. |
@@ -556,12 +576,13 @@ htcondor-audit-query [-db ADDR] [-token FILE] [-timeout DUR] [-json] COMMAND [AR
 
 | Command | |
 |---|---|
-| `failed-auth [-since 24h] [-by peer\|user]` | Failed handshakes (`handshake.failed`), failed authentication attempts (`auth.attempt`, `Outcome = "failure"`) and refused commands (`authz.denied`), by peer host or by identity. |
+| `failed-auth [-since 24h] [-by peer\|user]` | Failed handshakes (`handshake.failed`), failed authentication attempts (`auth.attempt`, `Outcome = "failure"`) and refused commands (`authz.denied`), by peer host or by identity, rate-limited events included (and counted apart); by peer, failed handshakes by opening protocol. |
 | `session <SessionRef>` | One session's records across daemons, oldest first, and its summary. |
 | `credential <jti\|cert-sha256\|CredKey> [-since 0]` | Where a token or certificate was used: uses, hosts, daemons, users, first and last; from raw records, by daemon, type and outcome too. |
 | `sources` | The `audit_sources` table. |
 | `search <query> [-since 0] [-type T,...] [-field all\|identity\|credential\|error]` | Full-text search, newest first. |
-| `peers [-since 24h] [-peer HOST]` | Per peer host: records, failures, denials, first and last, identities. |
+| `peers [-since 24h] [-peer HOST]` | Per peer host: records, failures, denials, rate-limited, first and last, openings by protocol, identities. |
+| `openings [-since 24h] [-protocol P] [-peer HOST]` | Failed handshakes of clients that do not speak CEDAR, by the protocol of their opening bytes: totals, and per peer host. |
 | `identities [-since 24h] [-identity ID]` | Per identity: records, failures, denials, peers, daemons. |
 | `actors [-since 24h] [-actor A] [-on-behalf-of B]` | `app.*` events by actor, the identity acted for, and type. |
 | `resumed-elsewhere [-since 24h]` | Sessions resumed from a host other than the one that created them. |

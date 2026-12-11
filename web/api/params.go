@@ -73,15 +73,17 @@ var paramDocs = map[string]string{
 		"A listing of raw records sorts by time only.",
 	"order": "The sort direction: asc or desc. Empty is the column's own default: descending for counts and " +
 		"times, ascending for text. A cursor holds only for the sort and order it was returned with.",
+	"protocol": "Only failed handshakes whose opening bytes were read as this protocol.",
 }
 
 var paramEnums = map[string][]string{
-	"mode":   {query.ModeAuto, query.ModeRaw, query.ModeSummary},
-	"by":     {"peer", "user"},
-	"bucket": {query.BucketHour, query.BucketDay},
-	"field":  {query.FieldAll, query.FieldIdentity, query.FieldCredential, query.FieldError},
-	"kind":   {"appear", "disappear", "version", "os"},
-	"order":  {query.OrderAsc, query.OrderDesc},
+	"mode":     {query.ModeAuto, query.ModeRaw, query.ModeSummary},
+	"by":       {"peer", "user"},
+	"bucket":   {query.BucketHour, query.BucketDay},
+	"field":    {query.FieldAll, query.FieldIdentity, query.FieldCredential, query.FieldError},
+	"kind":     {"appear", "disappear", "version", "os"},
+	"order":    {query.OrderAsc, query.OrderDesc},
+	"protocol": query.Protocols(),
 }
 
 // sortable is a request whose listing can be sorted: the columns it sorts by, its default first.

@@ -22,6 +22,8 @@ import (
 // over the audit archive.
 type AggDB interface {
 	ArchiveAggregateBucketed(ctx context.Context, name, constraint string, groups []dbrpc.GroupCol, aggs []dbrpc.AggSpec) ([]dbrpc.AggRow, error)
+	// ArchiveQuery reads the few audit.dropped rows an aggregate cannot split (see RateLimited).
+	ArchiveQuery(ctx context.Context, name, constraint string, limit int) ([]string, error)
 }
 
 // Window is a half-open range of event times, [From, To).
@@ -135,10 +137,10 @@ func oneOf(attr string, vals []string) string {
 }
 
 // Hourly computes the audit_hourly rows of a window: records by (Type, Outcome, Reason, Subsys,
-// Host).
+// Host, OpeningProtocol), with the events the sources' rate limits only counted folded in.
 func Hourly(ctx context.Context, db AggDB, w Window) ([]HourlyRow, error) {
 	rows, err := aggregate(ctx, db, w.Constraint(),
-		[]string{audit.AttrType, audit.AttrOutcome, audit.AttrReason, audit.AttrSubsys, audit.AttrHost},
+		[]string{audit.AttrType, audit.AttrOutcome, audit.AttrReason, audit.AttrSubsys, audit.AttrHost, ingest.AttrOpeningProtocol},
 		countAll,
 		dbrpc.AggSpec{Func: dbrpc.AggSum, Arg: audit.AttrSampleWeight},
 		dbrpc.AggSpec{Func: dbrpc.AggCount, Arg: "*", Filter: audit.AttrSampleWeight + " is undefined"})
@@ -146,16 +148,133 @@ func Hourly(ctx context.Context, db AggDB, w Window) ([]HourlyRow, error) {
 		return nil, err
 	}
 	out := make([]HourlyRow, 0, len(rows))
+	idx := map[string]int{}
 	for _, r := range rows {
-		out = append(out, HourlyRow{Type: r.g[0], Outcome: r.g[1], Reason: r.g[2], Subsys: r.g[3], Host: r.g[4],
-			Records: r.v[0], Events: r.v[1] + r.v[2]})
+		h := HourlyRow{Type: r.g[0], Outcome: r.g[1], Reason: r.g[2], Subsys: r.g[3], Host: r.g[4], Opening: r.g[5],
+			Records: r.v[0], Events: r.v[1] + r.v[2]}
+		idx[hourlyKey(h)] = len(out)
+		out = append(out, h)
+	}
+	limited, err := RateLimited(ctx, db, w.Constraint(), []string{audit.AttrSubsys, audit.AttrHost})
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range limited {
+		h := HourlyRow{Type: l.Type, Outcome: l.Outcome(), Reason: l.Reason, Subsys: l.Group[0], Host: l.Group[1]}
+		i, ok := idx[hourlyKey(h)]
+		if !ok {
+			i = len(out)
+			idx[hourlyKey(h)] = i
+			out = append(out, h)
+		}
+		out[i].RateLimited += l.Count
+		out[i].Events += l.Count
 	}
 	sort.Slice(out, func(i, j int) bool { return hourlyKey(out[i]) < hourlyKey(out[j]) })
 	return out, nil
 }
 
+// hourlyParts are an hourly row's group values. OpeningProtocol is added only when set, so rows
+// without one keep the key they had before it existed.
+func hourlyParts(r HourlyRow) []string {
+	parts := []string{r.Type, r.Outcome, r.Reason, r.Subsys, r.Host}
+	if r.Opening != "" {
+		parts = append(parts, r.Opening)
+	}
+	return parts
+}
+
 func hourlyKey(r HourlyRow) string {
-	return strings.Join([]string{r.Type, r.Outcome, r.Reason, r.Subsys, r.Host}, "\x1f")
+	return strings.Join(hourlyParts(r), "\x1f")
+}
+
+// Limited is a number of events of one (Type, Reason) a source's rate limit kept out of its
+// journal and counted in audit.dropped records, for one group.
+type Limited struct {
+	Group        []string // the group values asked for; undefined is ""
+	Type, Reason string
+	Count        int64
+	First, Last  int64 // Time of the earliest and latest audit.dropped record counting them
+}
+
+// Outcome is the outcome the events had: a source rate-limits only failures and denials, and of
+// those only authz.denied is a denial.
+func (l Limited) Outcome() string {
+	if l.Type == string(cedaraudit.AuthzDenied) {
+		return OutcomeDenied
+	}
+	return OutcomeFailure
+}
+
+// rateLimitedRecords selects the audit.dropped records of events a rate limit kept out.
+var rateLimitedRecords = fmt.Sprintf("%s == %s && %s == %s", audit.AttrType, store.StringLit(audit.TypeDropped),
+	audit.AttrReason, store.StringLit(ingest.DropRateLimited))
+
+// RateLimited sums, by the group attributes and by (Type, Reason), the events the rate_limited
+// audit.dropped records constraint selects count. A record counting one kind, the usual case,
+// is summed by the server (grouped by DroppedKinds); a record counting several, or one stored
+// before auditd derived DroppedKinds, is read and split here. Each record is counted once, in
+// the period of its own Time: the archive holds a record once, whatever was read again.
+func RateLimited(ctx context.Context, db AggDB, constraint string, groups []string) ([]Limited, error) {
+	c := and(constraint, rateLimitedRecords)
+	rows, err := aggregate(ctx, db, c, append(append([]string(nil), groups...), ingest.AttrDroppedKinds),
+		dbrpc.AggSpec{Func: dbrpc.AggSum, Arg: audit.AttrDroppedTotal}, minTimeA, maxTimeA)
+	if err != nil {
+		return nil, err
+	}
+	sums := map[string]*Limited{}
+	var order []string
+	add := func(g []string, typ, reason string, n, first, last int64) {
+		k := strings.Join(append(append([]string(nil), g...), typ, reason), "\x1f")
+		l := sums[k]
+		if l == nil {
+			l = &Limited{Group: append([]string(nil), g...), Type: typ, Reason: reason}
+			sums[k] = l
+			order = append(order, k)
+		}
+		l.Count += n
+		l.First = minTime(l.First, first)
+		l.Last = max(l.Last, last)
+	}
+	split := map[string]bool{} // DroppedKinds values to read row by row
+	for _, r := range rows {
+		kinds := r.g[len(groups)]
+		if kinds == "" || strings.Contains(kinds, ",") {
+			split[kinds] = true
+			continue
+		}
+		typ, reason := ingest.ParseDropKind(kinds)
+		add(r.g[:len(groups)], typ, reason, r.v[0], r.v[1], r.v[2])
+	}
+	for kinds := range split {
+		sel := ingest.AttrDroppedKinds + " is undefined"
+		if kinds != "" {
+			sel = ingest.AttrDroppedKinds + " == " + store.StringLit(kinds)
+		}
+		texts, err := db.ArchiveQuery(ctx, store.TableAudit, and(c, sel), 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, text := range texts {
+			ad, err := store.ParseAd(text)
+			if err != nil {
+				return nil, fmt.Errorf("parsing an audit.dropped row: %w", err)
+			}
+			g := make([]string, len(groups))
+			for i, attr := range groups {
+				g[i], _ = ad.EvaluateAttrString(attr)
+			}
+			t, _ := ad.EvaluateAttrInt(audit.AttrTime)
+			for _, d := range ingest.DropEntries(ad) {
+				add(g, d.Type, d.Reason, d.Count, t, t)
+			}
+		}
+	}
+	out := make([]Limited, 0, len(order))
+	for _, k := range order {
+		out = append(out, *sums[k])
+	}
+	return out, nil
 }
 
 // countsBy runs the (key, Type, Outcome, Reason) aggregate every per-day row starts from, and
@@ -192,8 +311,8 @@ func countsBy(ctx context.Context, db AggDB, constraint, keyAttr string, withRea
 
 func sortCounts(cs []Count) {
 	sort.Slice(cs, func(i, j int) bool {
-		if cs[i].Records != cs[j].Records {
-			return cs[i].Records > cs[j].Records
+		if cs[i].Events() != cs[j].Events() {
+			return cs[i].Events() > cs[j].Events()
 		}
 		a, b := cs[i].Type+"\x1f"+cs[i].Outcome+"\x1f"+cs[i].Reason, cs[j].Type+"\x1f"+cs[j].Outcome+"\x1f"+cs[j].Reason
 		return a < b
@@ -230,10 +349,13 @@ func names(m map[string]*Names, k string) Names {
 }
 
 // Peers computes the audit_peer_daily rows of a window: per peer host, its records by Type,
-// Outcome and Reason, and the identities seen from it.
+// Outcome and Reason, the events its sources' rate limits only counted, its failed handshakes by
+// opening protocol, and the identities seen from it.
 func Peers(ctx context.Context, db AggDB, w Window) ([]PeerRow, error) {
 	c := and(w.Constraint(), defined(ingest.AttrPeerHost))
-	totals, counts, err := countsBy(ctx, db, c, ingest.AttrPeerHost, true)
+	// The audit.dropped records are counted as the events they stand for, below.
+	totals, counts, err := countsBy(ctx, db, and(c, audit.AttrType+" =!= "+store.StringLit(audit.TypeDropped)),
+		ingest.AttrPeerHost, true)
 	if err != nil {
 		return nil, err
 	}
@@ -241,9 +363,48 @@ func Peers(ctx context.Context, db AggDB, w Window) ([]PeerRow, error) {
 	if err != nil {
 		return nil, err
 	}
+	limited, err := RateLimited(ctx, db, c, []string{ingest.AttrPeerHost})
+	if err != nil {
+		return nil, err
+	}
+	rateLimited := map[string]int64{}
+	for _, l := range limited {
+		peer := l.Group[0]
+		t := totals[peer]
+		if t == nil {
+			t = &Totals{}
+			totals[peer] = t
+		}
+		t.observe(l.Outcome(), 0, l.First, l.Last)
+		switch l.Outcome() {
+		case OutcomeFailure:
+			t.Failures += l.Count
+		case OutcomeDenied:
+			t.Denials += l.Count
+		}
+		rateLimited[peer] += l.Count
+		counts[peer] = mergeCounts(counts[peer], []Count{{Type: l.Type, Outcome: l.Outcome(), Reason: l.Reason, RateLimited: l.Count}})
+	}
+	openings, err := aggregate(ctx, db, and(c, defined(ingest.AttrOpeningProtocol)),
+		[]string{ingest.AttrPeerHost, ingest.AttrOpeningProtocol}, countAll)
+	if err != nil {
+		return nil, err
+	}
+	byPeer := map[string][]OpeningCount{}
+	for _, r := range openings {
+		byPeer[r.g[0]] = append(byPeer[r.g[0]], OpeningCount{Protocol: r.g[1], Records: r.v[0]})
+	}
 	out := make([]PeerRow, 0, len(totals))
 	for k, t := range totals {
-		out = append(out, PeerRow{PeerHost: k, Totals: *t, Counts: counts[k], Identities: names(ids, k)})
+		row := PeerRow{PeerHost: k, Totals: *t, RateLimited: rateLimited[k], Counts: counts[k], Identities: names(ids, k)}
+		if o := byPeer[k]; len(o) > 0 {
+			sortOpenings(o)
+			row.Openings = o
+		}
+		if row.Counts == nil {
+			row.Counts = []Count{}
+		}
+		out = append(out, row)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].PeerHost < out[j].PeerHost })
 	return out, nil

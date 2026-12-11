@@ -107,6 +107,9 @@ func (f *fakeQuerier) Sources(ctx context.Context) (*query.SourcesResult, error)
 func (f *fakeQuerier) Search(ctx context.Context, r query.SearchRequest) (*query.SearchResult, error) {
 	return ans(ctx, f, r, func(b query.Basis) *query.SearchResult { return &query.SearchResult{Basis: b, Supported: true} })
 }
+func (f *fakeQuerier) Openings(ctx context.Context, r query.OpeningsRequest) (*query.OpeningsResult, error) {
+	return ans(ctx, f, r, func(b query.Basis) *query.OpeningsResult { return &query.OpeningsResult{Basis: b} })
+}
 func (f *fakeQuerier) Peers(ctx context.Context, r query.PeersRequest) (*query.PeersResult, error) {
 	return ans(ctx, f, r, func(b query.Basis) *query.PeersResult { return &query.PeersResult{Basis: b} })
 }
@@ -181,8 +184,8 @@ func TestEndpoints(t *testing.T) {
 	}{
 		{"failed-auth?since=24h&by=user&limit=5&cursor=10&mode=raw", query.FailedAuthRequest{
 			Window: query.Window{Since: now.Add(-day), Mode: "raw"}, By: "user", Page: query.Page{Limit: 5, Cursor: "10"}}},
-		{"failed-auth-trend?since=2027-05-01T00:00:00Z&until=1d&bucket=day", query.FailedAuthTrendRequest{
-			Window: query.Window{Since: time.Date(2027, 5, 1, 0, 0, 0, 0, time.UTC), Until: now.Add(-day)}, Bucket: "day"}},
+		{"failed-auth-trend?since=2027-05-01T00:00:00Z&until=1d&bucket=day&protocol=tls", query.FailedAuthTrendRequest{
+			Window: query.Window{Since: time.Date(2027, 5, 1, 0, 0, 0, 0, time.UTC), Until: now.Add(-day)}, Bucket: "day", Protocol: "tls"}},
 		{"session?ref=sr-1", query.SessionRequest{Ref: "sr-1"}},
 		{"sessions?since=24h&identity=alice@pool&peer=ap1&daemon=schedd&limit=20&sort=records&order=asc", query.SessionsRequest{
 			Window: query.Window{Since: now.Add(-day)}, Identity: "alice@pool", Peer: "ap1", Daemon: "schedd",
@@ -194,12 +197,14 @@ func TestEndpoints(t *testing.T) {
 		{"search?query=alice+-bob&field=identity&types=auth.attempt,authz.denied&types=app.x", query.SearchRequest{
 			Query: "alice -bob", Field: "identity", Types: []string{"auth.attempt", "authz.denied", "app.x"}}},
 		{"events?since=1h&type=auth.&outcome=failure,denied&host=ap1&source=SCHEDD/ap1&subsys=SCHEDD&identity=alice&peer=ep1" +
-			"&actor=api&onBehalfOf=bob&session=sr-1&credential=jti:abc&text=token&limit=50&cursor=123", query.EventsRequest{
+			"&actor=api&onBehalfOf=bob&session=sr-1&credential=jti:abc&text=token&protocol=ssh&limit=50&cursor=123", query.EventsRequest{
 			Window: query.Window{Since: now.Add(-time.Hour)}, Type: "auth.", Outcome: []string{"failure", "denied"}, Host: "ap1",
 			Source: "SCHEDD/ap1", Subsys: "SCHEDD", Identity: "alice", Peer: "ep1", Actor: "api", OnBehalfOf: "bob",
-			Session: "sr-1", Credential: "jti:abc", Text: "token", Page: query.Page{Limit: 50, Cursor: "123"}}},
+			Session: "sr-1", Credential: "jti:abc", Text: "token", Protocol: "ssh", Page: query.Page{Limit: 50, Cursor: "123"}}},
 		{"record?source=SCHEDD/ap1&stream=s1&seq=42", query.RecordRequest{Source: "SCHEDD/ap1", Stream: "s1", Seq: 42}},
 		{"peers?peer=ap1.example.org&since=0", query.PeersRequest{Peer: "ap1.example.org"}},
+		{"openings?since=7d&protocol=http2-preface&peer=203.0.113.5&mode=summary", query.OpeningsRequest{
+			Window: query.Window{Since: now.Add(-7 * day), Mode: "summary"}, Protocol: "http2-preface", Peer: "203.0.113.5"}},
 		{"identities?identity=alice@pool", query.IdentitiesRequest{Identity: "alice@pool"}},
 		{"actors?actor=api&onBehalfOf=alice", query.ActorsRequest{Actor: "api", OnBehalfOf: "alice"}},
 		{"resumed-elsewhere?since=2w", query.ResumedElsewhereRequest{Window: query.Window{Since: now.Add(-14 * day)}}},
@@ -239,6 +244,7 @@ func TestErrors(t *testing.T) {
 	for path, want := range map[string]int{
 		"failed-auth?color=red":          http.StatusBadRequest, // unknown parameter
 		"failed-auth?by=host":            http.StatusBadRequest, // outside the enum
+		"openings?protocol=gopher":       http.StatusBadRequest,
 		"failed-auth?by=peer&by=user":    http.StatusBadRequest, // twice
 		"failed-auth?limit=-1":           http.StatusBadRequest,
 		"failed-auth?since=yesterday":    http.StatusBadRequest,
@@ -417,8 +423,8 @@ func TestSortParams(t *testing.T) {
 			t.Errorf("%s: the tool's sort argument %+v", e.Name, in)
 		}
 	}
-	if sortable != 11 {
-		t.Errorf("%d sortable endpoints, want 11", sortable)
+	if sortable != 12 {
+		t.Errorf("%d sortable endpoints, want 12", sortable)
 	}
 	if e, _ := Lookup("sessions"); !slices.Equal(paramNamed(e, "sort").Enum[:2], []string{"last", "sessionRef"}) {
 		t.Errorf("sessions sort keys %v", paramNamed(e, "sort").Enum)

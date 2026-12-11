@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/PelicanPlatform/classad/classad"
@@ -28,7 +29,74 @@ const (
 	AttrCredCertSHA256  = "CredCertSHA256" //nolint:gosec // G101: an attribute name
 	AttrCredCertSubject = "CredCertSubject"
 	AttrCredCertIssuer  = "CredCertIssuer" //nolint:gosec // G101: an attribute name
+
+	// AttrDroppedKinds, on an audit.dropped record with Reason "rate_limited", lists the
+	// (Type, Reason) of the events it counts as "<Type>/<Reason>", sorted and comma separated.
+	// One kind, the usual case, lets a server-side aggregate sum DroppedTotal by kind.
+	AttrDroppedKinds = "DroppedKinds"
 )
+
+// DropRateLimited is the Reason of an audit.dropped record counting events the source's rate
+// limit kept out of its journal; its Peer is the peer host.
+const DropRateLimited = "rate_limited"
+
+// Reasons of the other audit.dropped records: events a full queue dropped, and events lost to a
+// failed write. Neither names a peer.
+const (
+	DropQueueFull  = "queue_full"
+	DropWriteError = "write_error"
+)
+
+// DropEntry is one entry of an audit.dropped record's Dropped list.
+type DropEntry struct {
+	Type, Reason, Priority string
+	Count                  int64
+}
+
+// DropEntries reads an audit.dropped record's Dropped list. Entries without a positive Count are
+// left out.
+func DropEntries(ad *classad.ClassAd) []DropEntry {
+	v := ad.EvaluateAttr(audit.AttrDropped)
+	list, err := v.ListValue()
+	if err != nil {
+		return nil
+	}
+	var out []DropEntry
+	for _, item := range list {
+		e, err := item.ClassAdValue()
+		if err != nil || e == nil {
+			continue
+		}
+		var d DropEntry
+		d.Type, _ = e.EvaluateAttrString(audit.AttrType)
+		d.Reason, _ = e.EvaluateAttrString(audit.AttrReason)
+		d.Priority, _ = e.EvaluateAttrString(audit.AttrPriority)
+		d.Count, _ = e.EvaluateAttrInt(audit.AttrCount)
+		if d.Count > 0 {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// DropKind is a rate-limited entry's kind as AttrDroppedKinds lists it.
+func DropKind(typ, reason string) string { return typ + "/" + reason }
+
+// ParseDropKind splits a DropKind.
+func ParseDropKind(k string) (typ, reason string) {
+	typ, reason, _ = strings.Cut(k, "/")
+	return typ, reason
+}
+
+// droppedKinds is the AttrDroppedKinds of a rate_limited audit.dropped record.
+func droppedKinds(ad *classad.ClassAd) string {
+	var kinds []string
+	for _, d := range DropEntries(ad) {
+		kinds = append(kinds, DropKind(d.Type, d.Reason))
+	}
+	slices.Sort(kinds)
+	return strings.Join(slices.Compact(kinds), ",")
+}
 
 // CredentialAttrs are the flat credential attributes, in the order Derive writes them.
 func CredentialAttrs() []string {
@@ -99,6 +167,14 @@ func Derive(ad *classad.ClassAd) {
 	set(AttrCredCertSubject, credStr(audit.CredCertSubject))
 	set(AttrCredCertIssuer, credStr(audit.CredCertIssuer))
 	set(AttrCredKey, CredentialKey(jti, cert, issuer, keyID))
+
+	// The protocol of a non-CEDAR client's first bytes, so it can be grouped and counted.
+	set(AttrOpeningProtocol, OpeningProtocol(str(AttrOpening)))
+	kinds := ""
+	if str(audit.AttrType) == audit.TypeDropped && str(audit.AttrReason) == DropRateLimited {
+		kinds = droppedKinds(ad)
+	}
+	set(AttrDroppedKinds, kinds)
 }
 
 // hostOf is the host of an address as a record carries it: a sinful string, host:port, or a bare

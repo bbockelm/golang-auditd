@@ -51,6 +51,8 @@ export const sourceColumns = {
   records: count<AuditRecord>((s) => Number(s.Records ?? 0)),
   gaps: count<AuditRecord>((s) => Number(s.Gaps ?? 0)),
   chainBreaks: count<AuditRecord>((s) => Number(s.ChainBreaks ?? 0)),
+  rateLimited: count<AuditRecord>((s) => Number(s.RateLimited ?? 0)),
+  dropped: count<AuditRecord>((s) => Number(s.QueueDropped ?? 0) + Number(s.WriteLost ?? 0)),
   lastRecord: time<AuditRecord>((s) => fromNanosOrSeconds(s.LastRecordTime)),
   lastError: text<AuditRecord>((s) => str(s.LastError)),
 };

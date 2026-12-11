@@ -52,7 +52,7 @@ func Tables() []Table {
 				return nil, err
 			}
 			return render(store.TableHourly, w.From.Unix(), rows, func(r *HourlyRow, p int64) { r.Period = p },
-				func(r HourlyRow) []string { return []string{r.Type, r.Outcome, r.Reason, r.Subsys, r.Host} })
+				hourlyParts)
 		}},
 		{Name: store.TablePeerDaily, Period: DayPeriod, rows: func(ctx context.Context, db AggDB, w Window) ([]keyedAd, error) {
 			rows, err := Peers(ctx, db, w)

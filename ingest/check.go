@@ -88,6 +88,11 @@ type State struct {
 	GapRecords    int64 `json:"gapRecords,omitempty"`
 	ChainBreaks   int64 `json:"chainBreaks,omitempty"`
 	StreamChanges int64 `json:"streamChanges,omitempty"`
+	// Events the source counted in audit.dropped records and did not record: dropped by its
+	// full queue, lost to failed writes, and kept out by its rate limit.
+	QueueDropped int64 `json:"queueDropped,omitempty"`
+	WriteLost    int64 `json:"writeLost,omitempty"`
+	RateLimited  int64 `json:"rateLimited,omitempty"`
 }
 
 // AppliedSeq is the last Seq applied, 0 before the first.
@@ -296,10 +301,30 @@ func (c *Checker) Line(raw []byte) (rows []*classad.ClassAd, restart bool) {
 	st.NextSeq = seq + 1
 	st.HeadSeq = max(st.HeadSeq, seq)
 	st.Records++
+	if typ == audit.TypeDropped {
+		c.countDrops(ad)
+	}
 	if t, ok := ad.EvaluateAttrInt(audit.AttrTime); ok {
 		st.LastRecordTime = t
 	}
 	return rows, false
+}
+
+// countDrops adds an applied audit.dropped record's counts to the source's.
+func (c *Checker) countDrops(ad *classad.ClassAd) {
+	reason, _ := ad.EvaluateAttrString(audit.AttrReason)
+	var n int64
+	for _, d := range DropEntries(ad) {
+		n += d.Count
+	}
+	switch reason {
+	case DropQueueFull:
+		c.State.QueueDropped += n
+	case DropWriteError:
+		c.State.WriteLost += n
+	case DropRateLimited:
+		c.State.RateLimited += n
+	}
 }
 
 // rotation checks the journal's own records and updates the rotation state. It reports whether

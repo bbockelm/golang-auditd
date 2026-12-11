@@ -26,6 +26,8 @@ type ev struct {
 	attrs  map[string]string
 	cred   map[string]string
 	weight int64
+	extra  string   // more attributes, as a ClassAd
+	strip  []string // attributes removed after Derive, as on rows an earlier auditd stored
 }
 
 type fixture struct {
@@ -78,6 +80,17 @@ func (f *fixture) add(evs ...ev) {
 		if e.weight > 0 {
 			ad.InsertAttr(audit.AttrSampleWeight, e.weight)
 		}
+		if e.extra != "" {
+			x, err := classad.Parse(e.extra)
+			if err != nil {
+				f.t.Fatal(err)
+			}
+			for _, name := range x.GetAttributes() {
+				if v, ok := x.Lookup(name); ok {
+					ad.InsertExpr(name, v)
+				}
+			}
+		}
 		if len(e.cred) > 0 {
 			cred := classad.New()
 			for k, v := range e.cred {
@@ -86,6 +99,9 @@ func (f *fixture) add(evs ...ev) {
 			ad.InsertAttrClassAd(audit.AttrCredential, cred)
 		}
 		ingest.Derive(ad)
+		for _, name := range e.strip {
+			ad.Delete(name)
+		}
 		if err := f.st.Append(context.Background(), ad); err != nil {
 			f.t.Fatal(err)
 		}

@@ -13,6 +13,7 @@ export const nav: { href: string; label: string; also?: string[] }[] = [
   { href: '/sessions', label: 'Sessions', also: ['/session'] },
   { href: '/credentials', label: 'Credentials', also: ['/credential'] },
   { href: '/identities', label: 'Identities', also: ['/identity'] },
+  { href: '/openings', label: 'Openings' },
   { href: '/actors', label: 'Actors' },
   { href: '/resumed', label: 'Resumed elsewhere' },
   { href: '/inventory', label: 'Inventory' },

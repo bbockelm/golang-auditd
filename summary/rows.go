@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 
 	"github.com/PelicanPlatform/classad/classad"
@@ -20,6 +21,54 @@ type Count struct {
 	Outcome string `classad:"Outcome,omitempty" json:"outcome,omitempty"`
 	Reason  string `classad:"Reason,omitempty" json:"reason,omitempty"`
 	Records int64  `classad:"Records" json:"records"`
+	// RateLimited counts events of this kind the source's rate limit kept out of its journal:
+	// they occurred, and only their number was recorded (in audit.dropped records).
+	RateLimited int64 `classad:"RateLimited,omitempty" json:"rateLimited,omitempty"`
+}
+
+// Events is every event of the kind: those recorded and those only counted.
+func (c Count) Events() int64 { return c.Records + c.RateLimited }
+
+// OpeningCount is the failed handshakes whose opening bytes were read as one protocol.
+type OpeningCount struct {
+	Protocol string `classad:"Protocol" json:"protocol"`
+	Records  int64  `classad:"Records" json:"records"`
+}
+
+// MergeOpenings adds b's counts to a's, most first.
+func MergeOpenings(a, b []OpeningCount) []OpeningCount { return mergeOpenings(a, b) }
+
+func mergeOpenings(a, b []OpeningCount) []OpeningCount {
+	idx := map[string]int{}
+	out := append([]OpeningCount(nil), a...)
+	for i, o := range out {
+		idx[o.Protocol] = i
+	}
+	for _, o := range b {
+		if i, ok := idx[o.Protocol]; ok {
+			out[i].Records += o.Records
+		} else {
+			idx[o.Protocol] = len(out)
+			out = append(out, o)
+		}
+	}
+	sortOpenings(out)
+	return out
+}
+
+// SortOpenings orders counts most first, and returns them.
+func SortOpenings(os []OpeningCount) []OpeningCount {
+	sortOpenings(os)
+	return os
+}
+
+func sortOpenings(os []OpeningCount) {
+	sort.Slice(os, func(i, j int) bool {
+		if os[i].Records != os[j].Records {
+			return os[i].Records > os[j].Records
+		}
+		return os[i].Protocol < os[j].Protocol
+	})
 }
 
 // Names is a bounded, sorted set of names.
@@ -62,9 +111,13 @@ type HourlyRow struct {
 	Reason  string `classad:"Reason,omitempty" json:"reason,omitempty"`
 	Subsys  string `classad:"Subsys,omitempty" json:"subsys,omitempty"`
 	Host    string `classad:"Host,omitempty" json:"host,omitempty"`
-	// Records counts rows; Events counts the events they stand for (SampleWeight, else 1).
-	Records int64 `classad:"Records" json:"records"`
-	Events  int64 `classad:"Events" json:"events"`
+	// Opening is the protocol of the opening bytes of failed handshakes (OpeningProtocol).
+	Opening string `classad:"OpeningProtocol,omitempty" json:"openingProtocol,omitempty"`
+	// Records counts rows; Events counts the events they stand for (SampleWeight, else 1), and
+	// the events the source's rate limit only counted (RateLimited).
+	Records     int64 `classad:"Records" json:"records"`
+	Events      int64 `classad:"Events" json:"events"`
+	RateLimited int64 `classad:"RateLimited,omitempty" json:"rateLimited,omitempty"`
 }
 
 // Totals are the counts and times every per-day row carries.
@@ -109,12 +162,19 @@ func minTime(a, b int64) int64 {
 }
 
 // PeerRow is one row of audit_peer_daily: one peer host's records on one day.
+//
+// Failures and Denials include the events the source's rate limit kept out of its journal;
+// RateLimited is how many of them that is (by kind in Counts). Records counts rows, and the
+// audit.dropped rows that carry those counts are not among them.
 type PeerRow struct {
 	Period   int64  `classad:"Period" json:"period"`
 	PeerHost string `classad:"PeerHost" json:"peerHost"`
 	Totals
-	Counts     []Count `classad:"Counts" json:"counts"`
-	Identities Names   `classad:"Identities" json:"identities"`
+	RateLimited int64   `classad:"RateLimited,omitempty" json:"rateLimited,omitempty"`
+	Counts      []Count `classad:"Counts" json:"counts"`
+	Identities  Names   `classad:"Identities" json:"identities"`
+	// Openings counts the peer's failed handshakes by the protocol of their opening bytes.
+	Openings []OpeningCount `classad:"Openings,omitempty" json:"openings,omitempty"`
 }
 
 // IdentityRow is one row of audit_identity_daily: one identity's records on one day. The identity
