@@ -2,22 +2,31 @@
 
 import { useState } from 'react';
 import { useAPI } from '@/lib/api';
-import type { ResumedElsewhereResult } from '@/lib/types';
+import type { ResumedElsewhereResult, SessionRow } from '@/lib/types';
 import { formatTime, fromNanos } from '@/lib/format';
+import { sessionColumns } from '@/lib/columns';
+import { useURLSort, type SortSpec } from '@/lib/sort';
 import { BasisNote } from '@/components/Basis';
 import { Toolbar, WindowControls } from '@/components/Controls';
-import { Pager } from '@/components/Pager';
+import { Pager, useCursors } from '@/components/Pager';
 import { PageHeader } from '@/components/Shell';
 import { Empty, ErrorBox, Loading } from '@/components/States';
 import { EventsLink, IdentityLink, NameLinks, SessionLink } from '@/components/Links';
 import { Table, Td, Th } from '@/components/Table';
 import { eventsHref } from '@/lib/links';
 
+const sortSpec: SortSpec<SessionRow> = {
+  columns: sessionColumns,
+  arrival: { key: 'last', dir: 'desc' },
+  server: Object.keys(sessionColumns),
+};
+
 export default function Resumed() {
   const [since, setSince] = useState('7d');
   const [mode, setMode] = useState('auto');
-  const [cursors, setCursors] = useState(['']);
-  const res = useAPI<ResumedElsewhereResult>('resumed-elsewhere', { since, mode, cursor: cursors[cursors.length - 1], limit: 100 });
+  const sort = useURLSort(sortSpec);
+  const [cursors, setCursors] = useCursors(sort.key);
+  const res = useAPI<ResumedElsewhereResult>('resumed-elsewhere', { since, mode, ...sort.params, cursor: cursors[cursors.length - 1], limit: 100 });
   const rows = res.data?.sessions ?? [];
   return (
     <>
@@ -39,12 +48,12 @@ export default function Resumed() {
           <Table caption="Sessions resumed from another host">
             <thead>
               <tr>
-                <Th>Session</Th>
-                <Th>Identity</Th>
-                <Th>Created from</Th>
-                <Th>Resumed from</Th>
-                <Th>Daemons</Th>
-                <Th>Last</Th>
+                <Th sort={sort.th('sessionRef')}>Session</Th>
+                <Th sort={sort.th('identity')}>Identity</Th>
+                <Th sort={sort.th('creatingPeer')}>Created from</Th>
+                <Th sort={sort.th('elsewherePeers')}>Resumed from</Th>
+                <Th sort={sort.th('daemons')}>Daemons</Th>
+                <Th sort={sort.th('last')}>Last</Th>
               </tr>
             </thead>
             <tbody>

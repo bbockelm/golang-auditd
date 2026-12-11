@@ -32,6 +32,7 @@ type SearchRequest struct {
 	Query string   `json:"query"`
 	Field string   `json:"field,omitempty"`
 	Types []string `json:"types,omitempty"`
+	SortBy
 	Page
 }
 
@@ -104,6 +105,10 @@ func (q *Querier) Search(ctx context.Context, req SearchRequest) (*SearchResult,
 	if req.Mode == ModeSummary {
 		return nil, invalid("search reads raw records only")
 	}
+	order, err := timeOrder(req.SortBy)
+	if err != nil {
+		return nil, err
+	}
 	until := req.Until
 	if until.IsZero() || until.After(q.now()) {
 		until = q.now()
@@ -120,7 +125,7 @@ func (q *Querier) Search(ctx context.Context, req SearchRequest) (*SearchResult,
 	if len(req.Types) > 0 {
 		parts = append(parts, "("+oneOf(audit.AttrType, req.Types)+")")
 	}
-	ads, info, err := topK(ctx, q.DB, store.TableAudit, strings.Join(parts, " && "), searchAttrs, audit.AttrTime, req.Page)
+	ads, info, err := topK(ctx, q.DB, store.TableAudit, strings.Join(parts, " && "), searchAttrs, audit.AttrTime, order, req.Page)
 	if err != nil {
 		return nil, err
 	}

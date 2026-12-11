@@ -1,6 +1,17 @@
 'use client';
 
+import { useState } from 'react';
 import { Button } from './Controls';
+
+/**
+ * useCursors keeps the stack of cursors that led to a page. It goes back to the first page
+ * whenever key changes: key names what the cursors belong to (the filters and the sort).
+ */
+export function useCursors(key: string): [string[], (c: string[]) => void] {
+  const [paging, setPaging] = useState({ key, cursors: [''] });
+  const cursors = paging.key === key ? paging.cursors : [''];
+  return [cursors, (c) => setPaging({ key, cursors: c })];
+}
 
 /**
  * Pager pages through a result by cursor. cursors is the stack of cursors that led to this page

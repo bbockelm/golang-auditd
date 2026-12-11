@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { RecordTable, recordKey } from './Records';
 
 const record = {
@@ -44,5 +44,44 @@ describe('RecordTable', () => {
   it('names a record by its seq, and a check row by its key', () => {
     expect(recordKey(record)).toEqual({ source: 'SCHEDD/ap1.example.org', stream: 's1', seq: 42 });
     expect(recordKey({ Source: 'x', StreamId: 's', CheckKey: 'gap-1' })).toEqual({ source: 'x', stream: 's', checkKey: 'gap-1' });
+  });
+});
+
+describe('RecordTable sorting', () => {
+  const at = (iso: string) => Date.parse(iso) * 1e6;
+  const records = [
+    { ...record, Seq: 3, Time: at('2026-12-06T11:00:00Z'), Type: '' },
+    { ...record, Seq: 1, Time: at('2026-12-06T10:00:00Z'), Type: 'session.created' },
+    { ...record, Seq: 2, Time: at('2026-12-06T09:00:00Z'), Type: 'auth.attempt' },
+  ];
+  const types = () =>
+    screen
+      .getAllByRole('row')
+      .slice(1)
+      .map((r) => within(r).getAllByRole('cell')[2].textContent);
+
+  it('shows the order records arrive in, and sorts the rows it has by another column', () => {
+    render(<RecordTable records={records} caption="Records" partial />);
+    expect(screen.getByRole('columnheader', { name: 'Time' })).toHaveAttribute('aria-sort', 'descending');
+    expect(types()).toEqual(['', 'session.created', 'auth.attempt']);
+    expect(screen.queryByText(/This sort covers only/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Type' }));
+    expect(types()).toEqual(['auth.attempt', 'session.created', '']);
+    expect(screen.getByRole('columnheader', { name: 'Type' })).toHaveAttribute('aria-sort', 'ascending');
+    expect(screen.getByRole('columnheader', { name: 'Time' })).toHaveAttribute('aria-sort', 'none');
+    expect(screen.getByText(/This sort covers only the rows shown here/)).toBeInTheDocument();
+    // Back to newest first, then oldest first.
+    fireEvent.click(screen.getByRole('button', { name: 'Time' }));
+    expect(types()).toEqual(['', 'session.created', 'auth.attempt']);
+    fireEvent.click(screen.getByRole('button', { name: 'Time' }));
+    expect(types()).toEqual(['auth.attempt', 'session.created', '']);
+    expect(screen.getByRole('columnheader', { name: 'Time' })).toHaveAttribute('aria-sort', 'ascending');
+  });
+
+  it('says nothing of other pages when it has every record', () => {
+    render(<RecordTable records={records} caption="Records" arrival={{ key: 'time', dir: 'asc' }} />);
+    expect(screen.getByRole('columnheader', { name: 'Time' })).toHaveAttribute('aria-sort', 'ascending');
+    fireEvent.click(screen.getByRole('button', { name: 'Type' }));
+    expect(screen.queryByText(/This sort covers only/)).toBeNull();
   });
 });

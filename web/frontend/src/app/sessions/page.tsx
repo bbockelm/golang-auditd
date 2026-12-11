@@ -1,29 +1,35 @@
 'use client';
 
 import { useRouter } from 'next/navigation';
-import { useState } from 'react';
 import { useAPI } from '@/lib/api';
-import type { SessionsResult } from '@/lib/types';
+import type { SessionRow, SessionsResult } from '@/lib/types';
 import { formatCount, formatTime, fromNanos } from '@/lib/format';
 import { eventsHref, sessionHref } from '@/lib/links';
 import { useURLFilters } from '@/lib/url';
+import { sessionColumns } from '@/lib/columns';
+import { useURLSort, type SortSpec } from '@/lib/sort';
 import { BasisNote } from '@/components/Basis';
 import { Button, TextField, Toolbar, WindowControls } from '@/components/Controls';
 import { EventsLink, IdentityLink, NameLinks, SessionLink } from '@/components/Links';
-import { Pager } from '@/components/Pager';
+import { Pager, useCursors } from '@/components/Pager';
 import { PageHeader } from '@/components/Shell';
 import { Empty, ErrorBox, Loading } from '@/components/States';
 import { Table, Td, Th } from '@/components/Table';
 
 const defaults = { since: '24h', until: '', mode: 'auto', identity: '', peer: '', daemon: '' };
 
+const sortSpec: SortSpec<SessionRow> = {
+  columns: sessionColumns,
+  arrival: { key: 'last', dir: 'desc' },
+  server: Object.keys(sessionColumns),
+};
+
 export default function Sessions() {
   const router = useRouter();
   const { filters, set, key } = useURLFilters(defaults);
-  const [paging, setPaging] = useState({ key, cursors: [''] });
-  const cursors = paging.key === key ? paging.cursors : [''];
-  const setCursors = (c: string[]) => setPaging({ key, cursors: c });
-  const res = useAPI<SessionsResult>('sessions', { ...filters, cursor: cursors[cursors.length - 1], limit: 100 });
+  const sort = useURLSort(sortSpec);
+  const [cursors, setCursors] = useCursors(key + sort.key);
+  const res = useAPI<SessionsResult>('sessions', { ...filters, ...sort.params, cursor: cursors[cursors.length - 1], limit: 100 });
   const rows = res.data?.sessions ?? [];
   return (
     <>
@@ -68,16 +74,20 @@ export default function Sessions() {
           <Table caption="Sessions, latest first">
             <thead>
               <tr>
-                <Th>Session</Th>
-                <Th>Identity</Th>
-                <Th>Created from</Th>
-                <Th>Peers</Th>
-                <Th>Daemons</Th>
-                <Th num>Records</Th>
-                <Th num>Resumptions</Th>
-                <Th>Ended</Th>
-                <Th>First</Th>
-                <Th>Last</Th>
+                <Th sort={sort.th('sessionRef')}>Session</Th>
+                <Th sort={sort.th('identity')}>Identity</Th>
+                <Th sort={sort.th('creatingPeer')}>Created from</Th>
+                <Th sort={sort.th('peers')}>Peers</Th>
+                <Th sort={sort.th('daemons')}>Daemons</Th>
+                <Th num sort={sort.th('records')}>
+                  Records
+                </Th>
+                <Th num sort={sort.th('resumptions')}>
+                  Resumptions
+                </Th>
+                <Th sort={sort.th('ended')}>Ended</Th>
+                <Th sort={sort.th('first')}>First</Th>
+                <Th sort={sort.th('last')}>Last</Th>
               </tr>
             </thead>
             <tbody>

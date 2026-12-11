@@ -1,14 +1,14 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
 import { useAPI } from '@/lib/api';
 import type { EventsResult } from '@/lib/types';
 import { useURLFilters } from '@/lib/url';
+import { useURLSort } from '@/lib/sort';
 import { BasisNote } from '@/components/Basis';
 import { Button, Select, TextField, Toolbar, windows } from '@/components/Controls';
-import { Pager } from '@/components/Pager';
-import { RecordTable } from '@/components/Records';
+import { Pager, useCursors } from '@/components/Pager';
+import { RecordTable, recordSort } from '@/components/Records';
 import { PageHeader } from '@/components/Shell';
 import { Empty, ErrorBox, Loading } from '@/components/States';
 
@@ -31,6 +31,8 @@ const defaults = {
 
 type Key = keyof typeof defaults;
 
+const sortSpec = recordSort({ key: 'time', dir: 'desc' });
+
 const fields: { name: Key; label: string; placeholder?: string; wide?: boolean }[] = [
   { name: 'type', label: 'Type starts with', placeholder: 'auth.  app.  session.' },
   { name: 'outcome', label: 'Outcome', placeholder: 'failure, denied' },
@@ -48,14 +50,13 @@ const fields: { name: Key; label: string; placeholder?: string; wide?: boolean }
 
 export default function Events() {
   const { filters, set, key } = useURLFilters(defaults);
-  const [paging, setPaging] = useState({ key, cursors: [''] });
-  const cursors = paging.key === key ? paging.cursors : [''];
-  const setCursors = (c: string[]) => setPaging({ key, cursors: c });
+  const sort = useURLSort(sortSpec);
+  const [cursors, setCursors] = useCursors(key + sort.key);
   const outcome = filters.outcome
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
-  const res = useAPI<EventsResult>('events', { ...filters, outcome, cursor: cursors[cursors.length - 1], limit: 100 });
+  const res = useAPI<EventsResult>('events', { ...filters, outcome, ...sort.params, cursor: cursors[cursors.length - 1], limit: 100 });
   const records = res.data?.records ?? [];
   const active = (Object.keys(defaults) as Key[]).some((k) => k !== 'since' && filters[k] !== '');
   return (
@@ -99,7 +100,12 @@ export default function Events() {
         res.data && <Empty>No records match in this window.</Empty>
       ) : (
         <>
-          <RecordTable records={records} caption="Audit records, newest first" />
+          <RecordTable
+            records={records}
+            caption="Audit records, newest first"
+            sort={sort}
+            partial={cursors.length > 1 || !!res.data?.next}
+          />
           <Pager cursors={cursors} setCursors={setCursors} next={res.data?.next} shown={records.length} />
         </>
       )}

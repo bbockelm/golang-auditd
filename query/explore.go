@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/htcondor/golang-htcondor/audit"
@@ -37,6 +36,7 @@ type EventsRequest struct {
 	Session    string   `json:"session,omitempty"`
 	Credential string   `json:"credential,omitempty"`
 	Text       string   `json:"text,omitempty"`
+	SortBy
 	Page
 }
 
@@ -96,6 +96,10 @@ func (q *Querier) Events(ctx context.Context, req EventsRequest) (*EventsResult,
 	if req.Limit > MaxRecordLimit {
 		return nil, invalid("limit %d: at most %d records a page", req.Limit, MaxRecordLimit)
 	}
+	order, err := timeOrder(req.SortBy)
+	if err != nil {
+		return nil, err
+	}
 	until := req.Until
 	if until.IsZero() || until.After(q.now()) {
 		until = q.now()
@@ -113,7 +117,7 @@ func (q *Querier) Events(ctx context.Context, req EventsRequest) (*EventsResult,
 		}
 		parts = append(parts, store.TextMatch(store.TextAll, text))
 	}
-	ads, info, err := topK(ctx, q.DB, store.TableAudit, strings.Join(parts, " && "), eventAttrs, audit.AttrTime, req.Page)
+	ads, info, err := topK(ctx, q.DB, store.TableAudit, strings.Join(parts, " && "), eventAttrs, audit.AttrTime, order, req.Page)
 	if err != nil {
 		return nil, err
 	}
@@ -176,6 +180,7 @@ type SessionsRequest struct {
 	Identity string `json:"identity,omitempty"`
 	Peer     string `json:"peer,omitempty"`
 	Daemon   string `json:"daemon,omitempty"`
+	SortBy
 	Page
 }
 
@@ -216,17 +221,15 @@ func (q *Querier) Sessions(ctx context.Context, req SessionsRequest) (*SessionsR
 			(peer == "" || strings.EqualFold(r.CreatingPeer, peer) || hasName(r.Peers, peer) || hasName(r.ElsewherePeers, peer)) &&
 			(daemon == "" || slices.ContainsFunc(r.Daemons.List, func(d string) bool { return strings.Contains(strings.ToLower(d), daemon) }))
 	})
-	sort.SliceStable(rows, func(i, j int) bool {
-		if rows[i].Last != rows[j].Last {
-			return rows[i].Last > rows[j].Last
-		}
-		return rows[i].SessionRef < rows[j].SessionRef
-	})
+	tag, err := sortRows(sessionSorter, rows, req.SortBy)
+	if err != nil {
+		return nil, err
+	}
 	if rows == nil {
 		rows = []summary.SessionRow{}
 	}
 	res := &SessionsResult{Basis: b}
-	res.Sessions, res.PageInfo, err = paginate(rows, req.Page)
+	res.Sessions, res.PageInfo, err = paginate(rows, req.Page, tag)
 	return res, err
 }
 
@@ -236,6 +239,7 @@ type CredentialsRequest struct {
 	Window
 	Identity string `json:"identity,omitempty"`
 	Issuer   string `json:"issuer,omitempty"`
+	SortBy
 	Page
 }
 
@@ -275,17 +279,15 @@ func (q *Querier) Credentials(ctx context.Context, req CredentialsRequest) (*Cre
 	rows = keep(rows, func(r summary.CredentialRow) bool {
 		return (issuer == "" || strings.EqualFold(r.Issuer, issuer)) && (req.Identity == "" || hasName(r.Users, req.Identity))
 	})
-	sort.SliceStable(rows, func(i, j int) bool {
-		if rows[i].Last != rows[j].Last {
-			return rows[i].Last > rows[j].Last
-		}
-		return rows[i].CredKey < rows[j].CredKey
-	})
+	tag, err := sortRows(credentialSorter, rows, req.SortBy)
+	if err != nil {
+		return nil, err
+	}
 	if rows == nil {
 		rows = []summary.CredentialRow{}
 	}
 	res := &CredentialsResult{Basis: b}
-	res.Credentials, res.PageInfo, err = paginate(rows, req.Page)
+	res.Credentials, res.PageInfo, err = paginate(rows, req.Page, tag)
 	return res, err
 }
 

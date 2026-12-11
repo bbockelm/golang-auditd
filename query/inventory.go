@@ -52,6 +52,7 @@ func (q *Querier) daemons(ctx context.Context) ([]inventory.Daemon, error) {
 type VersionsRequest struct {
 	Filter string `json:"filter,omitempty"`
 	Absent bool   `json:"absent,omitempty"`
+	SortBy
 	Page
 }
 
@@ -79,6 +80,10 @@ func (q *Querier) Versions(ctx context.Context, req VersionsRequest) (*VersionsR
 	f, err := inventory.ParseFilter(req.Filter)
 	if err != nil {
 		return nil, &RequestError{Err: err}
+	}
+	order, err := daemonSorter.resolve(req.SortBy)
+	if err != nil {
+		return nil, err
 	}
 	all, err := q.daemons(ctx)
 	if err != nil {
@@ -119,7 +124,8 @@ func (q *Querier) Versions(ctx context.Context, req VersionsRequest) (*VersionsR
 	if matched == nil {
 		matched = []inventory.Daemon{}
 	}
-	res.Daemons, res.PageInfo, err = paginate(matched, req.Page)
+	daemonSorter.sort(matched, order)
+	res.Daemons, res.PageInfo, err = paginate(matched, req.Page, order.tag())
 	return res, err
 }
 
@@ -248,6 +254,7 @@ type ChangesRequest struct {
 	Since  time.Time `json:"since,omitzero"`
 	Kind   string    `json:"kind,omitempty"`
 	Daemon string    `json:"daemon,omitempty"`
+	SortBy
 	Page
 }
 
@@ -263,6 +270,10 @@ var changeAttrs = []string{"Time", "Kind", "Key", "Name", "Subsys", "Machine", "
 
 // Changes returns inventory_changes rows.
 func (q *Querier) Changes(ctx context.Context, req ChangesRequest) (*ChangesResult, error) {
+	order, err := timeOrder(req.SortBy)
+	if err != nil {
+		return nil, err
+	}
 	parts := []string{"true"}
 	if !req.Since.IsZero() {
 		parts = append(parts, fmt.Sprintf("Time >= %d", req.Since.Unix()))
@@ -277,7 +288,7 @@ func (q *Querier) Changes(ctx context.Context, req ChangesRequest) (*ChangesResu
 	if req.Daemon != "" {
 		parts = append(parts, fmt.Sprintf(`regexp(%s, Key, "i")`, store.StringLit(regexpQuote(req.Daemon))))
 	}
-	ads, info, err := topK(ctx, q.DB, store.TableInventoryChanges, strings.Join(parts, " && "), changeAttrs, "Time", req.Page)
+	ads, info, err := topK(ctx, q.DB, store.TableInventoryChanges, strings.Join(parts, " && "), changeAttrs, "Time", order, req.Page)
 	if err != nil {
 		return nil, noInventory(err, store.TableInventoryChanges)
 	}

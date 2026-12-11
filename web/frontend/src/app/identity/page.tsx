@@ -1,19 +1,24 @@
 'use client';
 
 import { useAPI } from '@/lib/api';
-import type { CredentialsResult, EventsResult, IdentitiesResult, SessionsResult } from '@/lib/types';
+import type { CredentialRow, CredentialsResult, EventsResult, IdentitiesResult, SessionRow, SessionsResult } from '@/lib/types';
 import { formatCount, formatTime, fromNanos } from '@/lib/format';
 import { credentialsHref, eventsHref, sessionsHref } from '@/lib/links';
 import { useURLFilters } from '@/lib/url';
+import { credentialColumns, sessionColumns } from '@/lib/columns';
+import { useClientSort, type SortSpec } from '@/lib/sort';
 import { BasisNote } from '@/components/Basis';
 import { Button, TextField, Toolbar, WindowControls } from '@/components/Controls';
 import { A, CredentialLink, EventsLink, NameLinks, SessionLink } from '@/components/Links';
 import { RecordTable } from '@/components/Records';
 import { PageHeader, Section } from '@/components/Shell';
 import { Empty, ErrorBox, Loading } from '@/components/States';
-import { Table, Td, Th } from '@/components/Table';
+import { SortNote, Table, Td, Th } from '@/components/Table';
 
 const defaults = { id: '', since: '7d' };
+
+const sessionSort: SortSpec<SessionRow> = { columns: sessionColumns, arrival: { key: 'last', dir: 'desc' } };
+const credentialSort: SortSpec<CredentialRow> = { columns: credentialColumns, arrival: { key: 'last', dir: 'desc' } };
 
 export default function Identity() {
   const { filters, set, key } = useURLFilters(defaults);
@@ -24,6 +29,8 @@ export default function Identity() {
   const events = useAPI<EventsResult>(id ? 'events' : null, { identity: id, since, limit: 25 });
   const acted = useAPI<EventsResult>(id ? 'events' : null, { actor: id, since, limit: 1 });
   const row = summary.data?.rows?.[0];
+  const sessionOrder = useClientSort(sessionSort);
+  const credentialOrder = useClientSort(credentialSort);
   return (
     <>
       <PageHeader title={id ? `Identity ${id}` : 'Identity'}>
@@ -97,15 +104,17 @@ export default function Identity() {
               <Table caption="The identity's sessions, latest first">
                 <thead>
                   <tr>
-                    <Th>Session</Th>
-                    <Th>Created from</Th>
-                    <Th>Daemons</Th>
-                    <Th num>Resumptions</Th>
-                    <Th>Last</Th>
+                    <Th sort={sessionOrder.th('sessionRef')}>Session</Th>
+                    <Th sort={sessionOrder.th('creatingPeer')}>Created from</Th>
+                    <Th sort={sessionOrder.th('daemons')}>Daemons</Th>
+                    <Th num sort={sessionOrder.th('resumptions')}>
+                      Resumptions
+                    </Th>
+                    <Th sort={sessionOrder.th('last')}>Last</Th>
                   </tr>
                 </thead>
                 <tbody>
-                  {(sessions.data?.sessions ?? []).map((s) => (
+                  {sessionOrder.apply(sessions.data?.sessions ?? []).map((s) => (
                     <tr key={s.sessionRef}>
                       <Td mono>
                         <SessionLink sessionRef={s.sessionRef} />
@@ -121,6 +130,7 @@ export default function Identity() {
                 </tbody>
               </Table>
             )}
+            <SortNote pageOnly={sessionOrder.pageOnly} partial={!!sessions.data?.next} />
             {sessions.data?.next && <p className="text-xs text-ink-500">More on the sessions page.</p>}
           </Section>
 
@@ -135,14 +145,16 @@ export default function Identity() {
               <Table caption="Credentials used as the identity">
                 <thead>
                   <tr>
-                    <Th>Credential</Th>
-                    <Th>Issuer</Th>
-                    <Th num>Uses</Th>
-                    <Th>Last</Th>
+                    <Th sort={credentialOrder.th('credKey')}>Credential</Th>
+                    <Th sort={credentialOrder.th('issuer')}>Issuer</Th>
+                    <Th num sort={credentialOrder.th('records')}>
+                      Uses
+                    </Th>
+                    <Th sort={credentialOrder.th('last')}>Last</Th>
                   </tr>
                 </thead>
                 <tbody>
-                  {(creds.data?.credentials ?? []).map((c) => (
+                  {credentialOrder.apply(creds.data?.credentials ?? []).map((c) => (
                     <tr key={c.credKey}>
                       <Td mono>
                         <CredentialLink credKey={c.credKey} />
@@ -155,6 +167,7 @@ export default function Identity() {
                 </tbody>
               </Table>
             )}
+            <SortNote pageOnly={credentialOrder.pageOnly} partial={!!creds.data?.next} />
           </Section>
 
           <Section title="Latest records" aside={<A href={eventsHref({ identity: id, since })}>All its records</A>}>
@@ -165,7 +178,7 @@ export default function Identity() {
             ) : (events.data?.records ?? []).length === 0 ? (
               events.data && <Empty>No raw records name this identity in the window.</Empty>
             ) : (
-              <RecordTable records={events.data?.records ?? []} caption="The identity's latest records" />
+              <RecordTable records={events.data?.records ?? []} caption="The identity's latest records" partial={!!events.data?.next} />
             )}
           </Section>
         </>

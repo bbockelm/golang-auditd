@@ -1,17 +1,23 @@
 'use client';
 
 import { useAPI } from '@/lib/api';
-import type { SourcesResult } from '@/lib/types';
-import { formatAgo, formatCount, fromSeconds, str } from '@/lib/format';
+import type { AuditRecord, SourcesResult } from '@/lib/types';
+import { formatAgo, formatCount, str } from '@/lib/format';
+import { fromNanosOrSeconds, sourceColumns } from '@/lib/columns';
+import { useClientSort, type SortSpec } from '@/lib/sort';
 import { BasisNote } from '@/components/Basis';
 import { EventsLink } from '@/components/Links';
 import { PageHeader } from '@/components/Shell';
 import { Empty, ErrorBox, Loading } from '@/components/States';
 import { Table, Td, Th } from '@/components/Table';
 
+// Sources arrive by name.
+const sortSpec: SortSpec<AuditRecord> = { columns: sourceColumns, arrival: { key: 'source', dir: 'asc' } };
+
 export default function Sources() {
   const res = useAPI<SourcesResult>('sources');
-  const rows = res.data?.sources ?? [];
+  const sort = useClientSort(sortSpec);
+  const rows = sort.apply(res.data?.sources ?? []);
   return (
     <>
       <PageHeader title="Sources">
@@ -27,16 +33,24 @@ export default function Sources() {
         <Table caption="Audit sources">
           <thead>
             <tr>
-              <Th>Source</Th>
-              <Th>State</Th>
-              <Th>Host</Th>
-              <Th>Subsystem</Th>
-              <Th num>Lag</Th>
-              <Th num>Records</Th>
-              <Th num>Gaps</Th>
-              <Th num>Chain breaks</Th>
-              <Th>Last record</Th>
-              <Th>Last error</Th>
+              <Th sort={sort.th('source')}>Source</Th>
+              <Th sort={sort.th('state')}>State</Th>
+              <Th sort={sort.th('host')}>Host</Th>
+              <Th sort={sort.th('subsys')}>Subsystem</Th>
+              <Th num sort={sort.th('lag')}>
+                Lag
+              </Th>
+              <Th num sort={sort.th('records')}>
+                Records
+              </Th>
+              <Th num sort={sort.th('gaps')}>
+                Gaps
+              </Th>
+              <Th num sort={sort.th('chainBreaks')}>
+                Chain breaks
+              </Th>
+              <Th sort={sort.th('lastRecord')}>Last record</Th>
+              <Th sort={sort.th('lastError')}>Last error</Th>
             </tr>
           </thead>
           <tbody>
@@ -72,11 +86,4 @@ export default function Sources() {
       )}
     </>
   );
-}
-
-// LastRecordTime is a record's Time (Unix nanoseconds); tolerate seconds.
-function fromNanosOrSeconds(v: unknown) {
-  const n = Number(v ?? 0);
-  if (!n) return undefined;
-  return n > 1e14 ? new Date(n / 1e6) : fromSeconds(n);
 }

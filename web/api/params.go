@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -68,6 +69,10 @@ var paramDocs = map[string]string{
 	"stream":     "The record's StreamId.",
 	"seq":        "The record's Seq.",
 	"checkKey":   "A check row's CheckKey, in place of seq.",
+	"sort": "The column to sort the whole result by, before it is paged; the first listed is the default order. " +
+		"A listing of raw records sorts by time only.",
+	"order": "The sort direction: asc or desc. Empty is the column's own default: descending for counts and " +
+		"times, ascending for text. A cursor holds only for the sort and order it was returned with.",
 }
 
 var paramEnums = map[string][]string{
@@ -76,7 +81,13 @@ var paramEnums = map[string][]string{
 	"bucket": {query.BucketHour, query.BucketDay},
 	"field":  {query.FieldAll, query.FieldIdentity, query.FieldCredential, query.FieldError},
 	"kind":   {"appear", "disappear", "version", "os"},
+	"order":  {query.OrderAsc, query.OrderDesc},
 }
+
+// sortable is a request whose listing can be sorted: the columns it sorts by, its default first.
+type sortable interface{ SortKeys() []string }
+
+var sortableType = reflect.TypeFor[sortable]()
 
 // maxLookback is the longest duration a time parameter may reach back.
 const maxLookback = 100 * 365 * 24 * time.Hour
@@ -84,9 +95,14 @@ const maxLookback = 100 * 365 * 24 * time.Hour
 var timeType = reflect.TypeFor[time.Time]()
 
 // paramsOf lists the fields of a request struct, embedded structs flattened as encoding/json
-// flattens them.
+// flattens them. A sortable request's sort parameter takes its sort keys.
 func paramsOf(t reflect.Type, required []string) []Param {
 	out := []Param{}
+	enums := paramEnums
+	if t.Implements(sortableType) {
+		enums = maps.Clone(paramEnums)
+		enums["sort"] = reflect.Zero(t).Interface().(sortable).SortKeys()
+	}
 	var walk func(t reflect.Type, prefix []int)
 	walk = func(t reflect.Type, prefix []int) {
 		for i := range t.NumField() {
@@ -104,7 +120,7 @@ func paramsOf(t reflect.Type, required []string) []Param {
 			if name == "" {
 				name = f.Name
 			}
-			p := Param{Name: name, Required: slices.Contains(required, name), Enum: paramEnums[name],
+			p := Param{Name: name, Required: slices.Contains(required, name), Enum: enums[name],
 				Description: paramDocs[name], index: idx}
 			switch {
 			case f.Type == timeType:

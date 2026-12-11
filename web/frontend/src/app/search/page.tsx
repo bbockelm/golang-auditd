@@ -5,10 +5,11 @@ import { useAPI } from '@/lib/api';
 import type { SearchResult } from '@/lib/types';
 import { BasisNote } from '@/components/Basis';
 import { Button, Select, TextField, Toolbar, windows } from '@/components/Controls';
-import { Pager } from '@/components/Pager';
-import { RecordTable } from '@/components/Records';
+import { Pager, useCursors } from '@/components/Pager';
+import { RecordTable, recordSort } from '@/components/Records';
 import { PageHeader } from '@/components/Shell';
 import { Empty, ErrorBox, Loading } from '@/components/States';
+import { useURLSort } from '@/lib/sort';
 
 interface Query {
   query: string;
@@ -17,13 +18,19 @@ interface Query {
   since: string;
 }
 
+const sortSpec = recordSort({ key: 'time', dir: 'desc' });
+
 export default function Search() {
   const [q, setQ] = useState<Query | null>(null);
   const [field, setField] = useState('all');
   const [since, setSince] = useState('7d');
-  const [cursors, setCursors] = useState(['']);
+  const sort = useURLSort(sortSpec);
+  const [cursors, setCursors] = useCursors(sort.key);
   const cursor = cursors[cursors.length - 1];
-  const res = useAPI<SearchResult>(q ? 'search' : null, q ? { ...q, types: q.types.split(',').map((t) => t.trim()).filter(Boolean), cursor, limit: 50 } : {});
+  const res = useAPI<SearchResult>(
+    q ? 'search' : null,
+    q ? { ...q, types: q.types.split(',').map((t) => t.trim()).filter(Boolean), ...sort.params, cursor, limit: 50 } : {},
+  );
   return (
     <>
       <PageHeader title="Search">
@@ -70,7 +77,12 @@ export default function Search() {
           <Empty>No records match.</Empty>
         ) : (
           <>
-            <RecordTable records={res.data.records ?? []} caption="Matching records" />
+            <RecordTable
+              records={res.data.records ?? []}
+              caption="Matching records"
+              sort={sort}
+              partial={cursors.length > 1 || !!res.data.next}
+            />
             <Pager cursors={cursors} setCursors={setCursors} next={res.data.next} shown={(res.data.records ?? []).length} />
           </>
         ))

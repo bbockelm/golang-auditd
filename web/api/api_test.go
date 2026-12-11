@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -183,8 +184,9 @@ func TestEndpoints(t *testing.T) {
 		{"failed-auth-trend?since=2027-05-01T00:00:00Z&until=1d&bucket=day", query.FailedAuthTrendRequest{
 			Window: query.Window{Since: time.Date(2027, 5, 1, 0, 0, 0, 0, time.UTC), Until: now.Add(-day)}, Bucket: "day"}},
 		{"session?ref=sr-1", query.SessionRequest{Ref: "sr-1"}},
-		{"sessions?since=24h&identity=alice@pool&peer=ap1&daemon=schedd&limit=20", query.SessionsRequest{
-			Window: query.Window{Since: now.Add(-day)}, Identity: "alice@pool", Peer: "ap1", Daemon: "schedd", Page: query.Page{Limit: 20}}},
+		{"sessions?since=24h&identity=alice@pool&peer=ap1&daemon=schedd&limit=20&sort=records&order=asc", query.SessionsRequest{
+			Window: query.Window{Since: now.Add(-day)}, Identity: "alice@pool", Peer: "ap1", Daemon: "schedd",
+			SortBy: query.SortBy{Sort: "records", Order: "asc"}, Page: query.Page{Limit: 20}}},
 		{"credential?id=jti:abc&since=7d", query.CredentialRequest{Window: query.Window{Since: now.Add(-7 * day)}, ID: "jti:abc"}},
 		{"credentials?since=7d&identity=alice@pool&issuer=https://issuer.example", query.CredentialsRequest{
 			Window: query.Window{Since: now.Add(-7 * day)}, Identity: "alice@pool", Issuer: "https://issuer.example"}},
@@ -250,6 +252,10 @@ func TestErrors(t *testing.T) {
 		"sources?since=1h":               http.StatusBadRequest, // takes nothing
 		"no-such-endpoint":               http.StatusNotFound,
 		"failed-auth?mode=raw&since=1h":  http.StatusOK,
+		"sessions?sort=colour":           http.StatusBadRequest, // not a column
+		"sessions?sort=records&order=up": http.StatusBadRequest,
+		"events?sort=type":               http.StatusBadRequest, // records sort by time only
+		"versions?sort=version":          http.StatusOK,
 	} {
 		if status, body := get(t, srv, Prefix+path); status != want {
 			t.Errorf("%s: %d %v, want %d", path, status, body, want)
@@ -375,4 +381,88 @@ func TestStatusOfNoInventory(t *testing.T) {
 	if got := StatusOf(fmt.Errorf("versions: %w", query.ErrNoInventory)); got != http.StatusNotFound {
 		t.Errorf("StatusOf(ErrNoInventory) = %d, want 404", got)
 	}
+}
+
+// A sortable listing's sort parameter takes its own columns, in the API, the OpenAPI document and
+// the MCP tools alike.
+func TestSortParams(t *testing.T) {
+	sortable := 0
+	for i := range Endpoints {
+		e := &Endpoints[i]
+		var sortP, orderP *Param
+		for j := range e.Params {
+			switch e.Params[j].Name {
+			case "sort":
+				sortP = &e.Params[j]
+			case "order":
+				orderP = &e.Params[j]
+			}
+		}
+		if (sortP == nil) != (orderP == nil) {
+			t.Errorf("%s: sort and order come together", e.Name)
+		}
+		if sortP == nil {
+			continue
+		}
+		sortable++
+		keys := reflect.Zero(e.request).Interface().(interface{ SortKeys() []string }).SortKeys()
+		if !reflect.DeepEqual(sortP.Enum, keys) || len(keys) == 0 {
+			t.Errorf("%s: sort enum %v, want %v", e.Name, sortP.Enum, keys)
+		}
+		if !reflect.DeepEqual(orderP.Enum, []string{"asc", "desc"}) {
+			t.Errorf("%s: order enum %v", e.Name, orderP.Enum)
+		}
+		in := InputSchema(e).Properties["sort"]
+		if in == nil || len(in.Enum) != len(keys) || in.Enum[0] != keys[0] {
+			t.Errorf("%s: the tool's sort argument %+v", e.Name, in)
+		}
+	}
+	if sortable != 11 {
+		t.Errorf("%d sortable endpoints, want 11", sortable)
+	}
+	if e, _ := Lookup("sessions"); !slices.Equal(paramNamed(e, "sort").Enum[:2], []string{"last", "sessionRef"}) {
+		t.Errorf("sessions sort keys %v", paramNamed(e, "sort").Enum)
+	}
+
+	// An MCP tool call carries them to the Querier.
+	f := &fakeQuerier{}
+	r := NewRunner(f, RunnerOptions{Now: func() time.Time { return now }})
+	e, _ := Lookup("credentials")
+	args, err := toolArgs(json.RawMessage(`{"sort": "failures", "order": "desc"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Run(t.Context(), e, args, "mcp"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.last.(query.CredentialsRequest).SortBy; got != (query.SortBy{Sort: "failures", Order: "desc"}) {
+		t.Errorf("the tool's sort reached the Querier as %+v", got)
+	}
+
+	srv, _ := newAPI(t, &fakeQuerier{}, RunnerOptions{})
+	_, doc := get(t, srv, Prefix+"openapi.json")
+	op := doc["paths"].(map[string]any)[Prefix+"actors"].(map[string]any)["get"].(map[string]any)
+	found := false
+	for _, p := range op["parameters"].([]any) {
+		pm := p.(map[string]any)
+		if pm["name"] == "sort" {
+			found = true
+			enum, _ := pm["schema"].(map[string]any)["enum"].([]any)
+			if len(enum) == 0 || enum[0] != "last" || pm["description"] == "" {
+				t.Errorf("actors sort in the OpenAPI document: %v", pm)
+			}
+		}
+	}
+	if !found {
+		t.Error("actors has no sort parameter in the OpenAPI document")
+	}
+}
+
+func paramNamed(e *Endpoint, name string) Param {
+	for _, p := range e.Params {
+		if p.Name == name {
+			return p
+		}
+	}
+	return Param{}
 }

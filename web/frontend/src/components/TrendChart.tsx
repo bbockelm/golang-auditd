@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import type { TrendPoint } from '@/lib/types';
 import { formatCount, formatTime, parseTime } from '@/lib/format';
+import { count, time, useClientSort, type SortSpec } from '@/lib/sort';
 import { Table, Td, Th } from './Table';
 
 // Categorical slots 1-3 of the chart palette (validated light and dark): the failure kinds stacked
@@ -12,6 +13,18 @@ export const series = [
   { key: 'auth', label: 'Failed authentication', color: 'var(--series-2)' },
   { key: 'authz', label: 'Refused commands', color: 'var(--series-3)' },
 ] as const;
+
+// The table view's columns: points arrive oldest first.
+const tableSort: SortSpec<TrendPoint> = {
+  columns: {
+    start: time<TrendPoint>((p) => parseTime(p.start)),
+    handshake: count<TrendPoint>((p) => p.handshake),
+    auth: count<TrendPoint>((p) => p.auth),
+    authz: count<TrendPoint>((p) => p.authz),
+    total: count<TrendPoint>((p) => p.total),
+  },
+  arrival: { key: 'start', dir: 'asc' },
+};
 
 const W = 720;
 const H = 220;
@@ -38,6 +51,7 @@ function label(d: Date | undefined, bucket: string): string {
 export function TrendChart({ points, bucket }: { points: TrendPoint[]; bucket: string }) {
   const [hover, setHover] = useState<number | null>(null);
   const [asTable, setAsTable] = useState(false);
+  const sort = useClientSort(tableSort);
   const total = points.reduce((s, p) => s + p.total, 0);
   const top = niceMax(Math.max(0, ...points.map((p) => p.total)));
   const plotW = W - PAD.left - PAD.right;
@@ -71,17 +85,19 @@ export function TrendChart({ points, bucket }: { points: TrendPoint[]; bucket: s
         <Table caption="Failures per bucket">
           <thead>
             <tr>
-              <Th>Starting</Th>
+              <Th sort={sort.th('start')}>Starting</Th>
               {series.map((s) => (
-                <Th key={s.key} num>
+                <Th key={s.key} num sort={sort.th(s.key)}>
                   {s.label}
                 </Th>
               ))}
-              <Th num>Total</Th>
+              <Th num sort={sort.th('total')}>
+                Total
+              </Th>
             </tr>
           </thead>
           <tbody>
-            {points.map((p) => (
+            {sort.apply(points).map((p) => (
               <tr key={p.start}>
                 <Td>{formatTime(parseTime(p.start))}</Td>
                 {series.map((s) => (
