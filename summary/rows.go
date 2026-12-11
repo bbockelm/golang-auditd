@@ -177,11 +177,16 @@ type PeerRow struct {
 	Openings []OpeningCount `classad:"Openings,omitempty" json:"openings,omitempty"`
 }
 
-// IdentityRow is one row of audit_identity_daily: one identity's records on one day. The identity
-// is the record's User, else its AuthenticatedAs.
+// IdentityRow is one row of audit_identity_daily: the records on one day that name one identity,
+// established one way. The identity is the record's Identity (User, else AuthenticatedAs), with
+// EstablishedBy "authentication"; else its Actor, with EstablishedBy "actor" (see
+// ingest.RecordIdentity).
 type IdentityRow struct {
 	Period   int64  `classad:"Period" json:"period"`
 	Identity string `classad:"Identity" json:"identity"`
+	// EstablishedBy is how the records named the identity: ingest.EstablishedByAuthentication or
+	// ingest.EstablishedByActor.
+	EstablishedBy string `classad:"EstablishedBy" json:"establishedBy"`
 	Totals
 	Counts  []Count `classad:"Counts" json:"counts"`
 	Peers   Names   `classad:"Peers" json:"peers"`

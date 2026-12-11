@@ -137,7 +137,9 @@ var Endpoints = []Endpoint{
 	endpoint("events", "events", "Audit events",
 		fmt.Sprintf("Raw audit records, newest first, a page at a time (at most %d a page). Filters that must all "+
 			"hold: type (a prefix of the record type: auth., app., session.created), outcome (any of those listed), "+
-			"host, source, subsys, identity, peer, actor, onBehalfOf, session (a SessionRef), credential (a jti, "+
+			"host, source, subsys, identity (the identity authentication established, else the actor an application "+
+			"named, as identities counts it), establishedBy (authentication or actor), peer, actor, onBehalfOf, "+
+			"session (a SessionRef), credential (a jti, "+
 			"certificate fingerprint or CredKey), protocol (the protocol of a failed handshake's opening bytes) and text (a full-text query, as search takes it). Each record "+
 			"carries the attributes a listing shows; the record tool returns one whole, by its source, streamId "+
 			"and seq (or checkKey). Reads raw records only, so the window reaches back as far as the raw archive "+
@@ -161,9 +163,11 @@ var Endpoints = []Endpoint{
 			"handshakes its sources counted without recording them, whose bytes are not known."+windowNote+basisNote,
 		nil, Querier.Openings),
 	endpoint("identities", "identities", "Identities",
-		"Per identity (the record's user, else the identity authentication established): records, failures, "+
-			"denials, counts by type and outcome, and the peers and daemons it was seen at; most failures and "+
-			"denials first."+sortNote+windowNote+basisNote,
+		"Per identity the records name, and how it was established (establishedBy): authentication (the "+
+			"record's user, else the identity authentication established) or actor (the actor an application "+
+			"named, on a record with no authenticated identity). A name established both ways has a row for "+
+			"each. Records, failures, denials, counts by type and outcome, and the peers and daemons it was seen "+
+			"at; most failures and denials first. identity and establishedBy narrow it."+sortNote+windowNote+basisNote,
 		nil, Querier.Identities),
 	endpoint("actors", "actors", "Actors",
 		"Application events (app.*) by who acted (actor), on whose behalf (onBehalfOf) and type: outcomes, "+

@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/PelicanPlatform/classad/classad"
+
+	"github.com/bbockelm/golang-auditd/ingest"
 )
 
 // The Merge functions join rows of several periods into one row per group, with Period 0: counts
@@ -74,9 +76,15 @@ func MergePeers(rows []PeerRow) []PeerRow {
 	return out
 }
 
-// MergeIdentities joins identity rows by Identity.
+// MergeIdentities joins identity rows by Identity and EstablishedBy. A row with no EstablishedBy,
+// stored before it existed, is one authentication established.
 func MergeIdentities(rows []IdentityRow) []IdentityRow {
-	out := mergeBy(rows, func(r IdentityRow) string { return r.Identity }, func(a *IdentityRow, b IdentityRow) {
+	for i := range rows {
+		if rows[i].EstablishedBy == "" {
+			rows[i].EstablishedBy = ingest.EstablishedByAuthentication
+		}
+	}
+	out := mergeBy(rows, identityKey, func(a *IdentityRow, b IdentityRow) {
 		a.add(b.Totals)
 		a.Counts = mergeCounts(a.Counts, b.Counts)
 		a.Peers.Add(b.Peers)

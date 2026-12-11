@@ -13,6 +13,11 @@
 // A pending period that starts before the raw archive's age retention and already has summary
 // rows is not recomputed: part of it may have been evicted from the archive, and recomputing would
 // replace complete rows with partial ones.
+//
+// A table's Version numbers the definition of its rows. When it is above the version
+// audit_rollup_state records for the table, as after an upgrade that changes what the rows hold,
+// every period the archive holds rows for becomes pending, so the table's existing rows are
+// recomputed under the new definition.
 package summary
 
 import (
@@ -58,6 +63,7 @@ const (
 	AttrLastError       = "LastError"
 	AttrSkipped         = "Skipped" // pending periods not recomputed because they start before raw retention
 	AttrPeriodSeconds   = "PeriodSeconds"
+	AttrVersion         = "Version" // the Table.Version the pending set was last brought up to
 )
 
 // Config configures a Rollup.
@@ -148,6 +154,7 @@ type tableState struct {
 	pending        map[int64]bool
 	coveredThrough int64
 	skipped        int64
+	version        int
 }
 
 // EnsureTables creates the summary tables and audit_rollup_state.
@@ -178,13 +185,18 @@ func (r *Rollup) Once(ctx context.Context) (Report, error) {
 	if err != nil {
 		return rep, fmt.Errorf("finding the periods with new rows: %w", err)
 	}
-	if len(hours) > 0 {
-		for _, t := range r.tables {
-			st := states[t.Name]
-			for _, h := range hours {
-				st.pending[PeriodOf(time.Unix(0, h), t.Period).Unix()] = true
-			}
+	for _, t := range r.tables {
+		st := states[t.Name]
+		for _, h := range hours {
+			st.pending[PeriodOf(time.Unix(0, h), t.Period).Unix()] = true
 		}
+	}
+	// With no watermark, hours is already every hour the archive holds.
+	redefined, err := r.redefine(ctx, states, hours, watermark == 0)
+	if err != nil {
+		return rep, fmt.Errorf("finding the periods of a redefined table: %w", err)
+	}
+	if len(hours) > 0 || redefined {
 		if err := r.writeStates(ctx, states, start, nil); err != nil {
 			return rep, err
 		}
@@ -243,6 +255,34 @@ func (r *Rollup) dirtyHours(ctx context.Context, watermark int64) ([]int64, erro
 		}
 	}
 	return out, nil
+}
+
+// redefine makes every period the archive holds rows for pending in each table whose Version is
+// above the version its state records, and brings the state up to the Version. It reports
+// whether any table was. all, when read is set, is every hour the archive holds.
+func (r *Rollup) redefine(ctx context.Context, states map[string]*tableState, all []int64, read bool) (bool, error) {
+	changed := false
+	for _, t := range r.tables {
+		st := states[t.Name]
+		if st.version >= t.Version {
+			continue
+		}
+		if !read {
+			var err error
+			if all, err = r.dirtyHours(ctx, 0); err != nil {
+				return false, err
+			}
+			read = true
+		}
+		for _, h := range all {
+			st.pending[PeriodOf(time.Unix(0, h), t.Period).Unix()] = true
+		}
+		r.log.Info("summary table redefined; recomputing every period the archive holds", "table", t.Name,
+			"from_version", st.version, "to_version", t.Version, "pending", len(st.pending))
+		st.version = t.Version
+		changed = true
+	}
+	return changed, nil
 }
 
 // recompute recomputes up to Budget of a table's pending periods, newest first, removing each
@@ -388,6 +428,9 @@ func (r *Rollup) loadState(ctx context.Context) (int64, map[string]*tableState, 
 			}
 			st.coveredThrough, _ = ad.EvaluateAttrInt(AttrCoveredThrough)
 			st.skipped, _ = ad.EvaluateAttrInt(AttrSkipped)
+			if v, ok := ad.EvaluateAttrInt(AttrVersion); ok {
+				st.version = int(v)
+			}
 			if l, err := ad.EvaluateAttr(AttrPending).ListValue(); err == nil {
 				for _, v := range l {
 					if n, err := v.IntValue(); err == nil {
@@ -425,6 +468,9 @@ func (r *Rollup) writeStates(ctx context.Context, states map[string]*tableState,
 				ad.InsertAttr(AttrCoveredThrough, st.coveredThrough)
 			}
 			ad.InsertAttr(AttrSkipped, st.skipped)
+			if st.version > 0 {
+				ad.InsertAttr(AttrVersion, int64(st.version))
+			}
 			ad.InsertAttr(AttrLastRun, now.Unix())
 			if err := errs[t.Name]; err != nil {
 				ad.InsertAttrString(AttrLastError, truncate(err.Error(), 1024))

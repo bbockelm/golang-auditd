@@ -195,6 +195,10 @@ func (q *Querier) FailedAuth(ctx context.Context, req FailedAuthRequest) (*Faile
 			}
 			var named FailedAuthCount
 			for _, r := range summary.MergeIdentities(rows) {
+				// By user is by the identity authentication established, as from raw records.
+				if r.EstablishedBy != ingest.EstablishedByAuthentication {
+					continue
+				}
 				tally(r.Identity, r.Counts, nil)
 				for _, n := range r.Counts {
 					named.addEvents(failureKind(n.Type, n.Outcome), n.Records, n.RateLimited)
@@ -434,10 +438,12 @@ func keep[T any](rows []T, f func(T) bool) []T {
 	return out
 }
 
-// IdentitiesRequest asks for identities' activity; Identity narrows it to one.
+// IdentitiesRequest asks for identities' activity; Identity narrows it to one name, and
+// EstablishedBy ("authentication" or "actor") to the rows of one way of establishing it.
 type IdentitiesRequest struct {
 	Window
-	Identity string `json:"identity,omitempty"`
+	Identity      string `json:"identity,omitempty"`
+	EstablishedBy string `json:"establishedBy,omitempty"`
 	SortBy
 	Page
 }
@@ -449,9 +455,14 @@ type IdentitiesResult struct {
 	PageInfo
 }
 
-// Identities returns per identity (User, else AuthenticatedAs) its records by type and outcome,
-// and the peers and daemons it was seen at.
+// Identities returns per identity a record names, and how it was established, its records by type
+// and outcome, and the peers and daemons it was seen at. The identity is the one authentication
+// established (User, else AuthenticatedAs), else the Actor an application named
+// (ingest.RecordIdentity); a name established both ways has a row for each.
 func (q *Querier) Identities(ctx context.Context, req IdentitiesRequest) (*IdentitiesResult, error) {
+	if err := checkEstablishedBy(req.EstablishedBy); err != nil {
+		return nil, err
+	}
 	b, w, err := q.plan(req.Window, store.TableIdentDaily)
 	if err != nil {
 		return nil, err
@@ -470,9 +481,10 @@ func (q *Querier) Identities(ctx context.Context, req IdentitiesRequest) (*Ident
 	if err != nil {
 		return nil, err
 	}
-	if req.Identity != "" {
-		rows = keep(rows, func(r summary.IdentityRow) bool { return strings.EqualFold(r.Identity, req.Identity) })
-	}
+	rows = keep(rows, func(r summary.IdentityRow) bool {
+		return (req.Identity == "" || strings.EqualFold(r.Identity, req.Identity)) &&
+			(req.EstablishedBy == "" || r.EstablishedBy == req.EstablishedBy)
+	})
 	tag, err := sortRows(identitySorter, rows, req.SortBy)
 	if err != nil {
 		return nil, err
@@ -480,6 +492,21 @@ func (q *Querier) Identities(ctx context.Context, req IdentitiesRequest) (*Ident
 	res := &IdentitiesResult{Basis: b}
 	res.Rows, res.PageInfo, err = paginate(rows, req.Page, tag)
 	return res, err
+}
+
+// How an identity was established, as IdentityRow.EstablishedBy and the requests' EstablishedBy
+// name it.
+const (
+	EstablishedByAuthentication = ingest.EstablishedByAuthentication
+	EstablishedByActor          = ingest.EstablishedByActor
+)
+
+// checkEstablishedBy refuses an EstablishedBy no identity rule has.
+func checkEstablishedBy(v string) error {
+	if _, ok := ingest.IdentityRuleFor(v); v != "" && !ok {
+		return invalid("establishedBy %q: want %s or %s", v, EstablishedByAuthentication, EstablishedByActor)
+	}
+	return nil
 }
 
 // ActorsRequest asks who acted on behalf of whom in application events; Actor and OnBehalfOf

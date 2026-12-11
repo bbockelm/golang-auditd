@@ -56,8 +56,11 @@ Commands:
   openings [-since 24h] [-protocol P] [-peer HOST]
         failed handshakes of clients that do not speak CEDAR, by the protocol
         of their first bytes (tls, http, ssh, ...), overall and per peer host
-  identities [-since 24h] [-identity ID]
-        per identity: records, failures, denials, peers, daemons
+  identities [-since 24h] [-identity ID] [-established-by authentication|actor]
+        per identity: how it was established, records, failures, denials,
+        peers, daemons. ESTABLISHED-BY is authentication (the user, else the
+        identity authentication established) or actor (the actor an
+        application named, on a record with no authenticated identity)
   actors [-since 24h] [-actor A] [-on-behalf-of B]
         application events: who acted on behalf of whom, on what
   resumed-elsewhere [-since 24h]
@@ -371,8 +374,9 @@ var commandTable = map[string]command{
 	}},
 	"identities": {since: 24 * time.Hour, window: true, paged: true, setup: func(fs *flag.FlagSet) (runner, func() error) {
 		ident := fs.String("identity", "", "one identity")
+		by := fs.String("established-by", "", "authentication or actor")
 		return func(ctx context.Context, c call) (any, func(io.Writer) error, error) {
-			r, err := c.q.Identities(ctx, query.IdentitiesRequest{Window: c.w, Identity: *ident, Page: c.page})
+			r, err := c.q.Identities(ctx, query.IdentitiesRequest{Window: c.w, Identity: *ident, EstablishedBy: *by, Page: c.page})
 			return result(r, err, printIdentities)
 		}, nil
 	}},
@@ -588,6 +592,12 @@ func printSession(out io.Writer, r *query.SessionResult) error {
 	return nil
 }
 
+// recordIdentity is the identity a record names, as Identities counts it.
+func recordIdentity(rec query.Record) string {
+	name, _ := ingest.RecordIdentity(func(attr string) string { return rs(rec, attr) })
+	return name
+}
+
 func firstOf(vs ...string) string {
 	for _, v := range vs {
 		if v != "" {
@@ -649,7 +659,7 @@ func printSearch(out io.Writer, r *query.SearchResult) error {
 	for _, rec := range r.Records {
 		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", rtime(rec), orDash(rs(rec, audit.AttrHost)), orDash(rs(rec, audit.AttrType)),
 			orDash(rs(rec, audit.AttrOutcome)), orDash(rs(rec, audit.AttrPeer)),
-			orDash(firstOf(rs(rec, ingest.AttrIdentity), rs(rec, audit.AttrActor))), orDash(rs(rec, audit.AttrError)))
+			orDash(recordIdentity(rec)), orDash(rs(rec, audit.AttrError)))
 	}
 	err := w.Flush()
 	nextLine(out, r.PageInfo)
@@ -695,10 +705,10 @@ func printOpenings(out io.Writer, r *query.OpeningsResult) error {
 func printIdentities(out io.Writer, r *query.IdentitiesResult) error {
 	basisLine(out, r.Basis)
 	w := table(out)
-	_, _ = fmt.Fprintln(w, "IDENTITY\tRECORDS\tFAILURES\tDENIALS\tFIRST\tLAST\tPEERS\tDAEMONS")
+	_, _ = fmt.Fprintln(w, "IDENTITY\tESTABLISHED-BY\tRECORDS\tFAILURES\tDENIALS\tFIRST\tLAST\tPEERS\tDAEMONS")
 	for _, p := range r.Rows {
-		_, _ = fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%s\t%s\t%s\t%s\n", p.Identity, p.Records, p.Failures, p.Denials, nsTime(p.First),
-			nsTime(p.Last), names(p.Peers), names(p.Daemons))
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%d\t%d\t%s\t%s\t%s\t%s\n", p.Identity, orDash(p.EstablishedBy), p.Records, p.Failures,
+			p.Denials, nsTime(p.First), nsTime(p.Last), names(p.Peers), names(p.Daemons))
 	}
 	err := w.Flush()
 	nextLine(out, r.PageInfo)

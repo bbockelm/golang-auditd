@@ -23,21 +23,26 @@ const MaxRecordLimit = 1000
 // Credential is a token's jti, a certificate's SHA-256 fingerprint or a CredKey. Text is a
 // full-text query over every string attribute, as Search takes it. Protocol keeps failed
 // handshakes whose opening bytes were read as that protocol (OpeningProtocol: tls, http, ssh, ...).
+// Identity keeps the records that name the identity as Identities counts them: authentication
+// established it (User, else AuthenticatedAs), else an application named it (Actor).
+// EstablishedBy ("authentication" or "actor") keeps the records whose identity was established
+// that way.
 type EventsRequest struct {
 	Window
-	Type       string   `json:"type,omitempty"`
-	Outcome    []string `json:"outcome,omitempty"`
-	Host       string   `json:"host,omitempty"`
-	Source     string   `json:"source,omitempty"`
-	Subsys     string   `json:"subsys,omitempty"`
-	Identity   string   `json:"identity,omitempty"`
-	Peer       string   `json:"peer,omitempty"`
-	Actor      string   `json:"actor,omitempty"`
-	OnBehalfOf string   `json:"onBehalfOf,omitempty"`
-	Session    string   `json:"session,omitempty"`
-	Credential string   `json:"credential,omitempty"`
-	Text       string   `json:"text,omitempty"`
-	Protocol   string   `json:"protocol,omitempty"`
+	Type          string   `json:"type,omitempty"`
+	Outcome       []string `json:"outcome,omitempty"`
+	Host          string   `json:"host,omitempty"`
+	Source        string   `json:"source,omitempty"`
+	Subsys        string   `json:"subsys,omitempty"`
+	Identity      string   `json:"identity,omitempty"`
+	EstablishedBy string   `json:"establishedBy,omitempty"`
+	Peer          string   `json:"peer,omitempty"`
+	Actor         string   `json:"actor,omitempty"`
+	OnBehalfOf    string   `json:"onBehalfOf,omitempty"`
+	Session       string   `json:"session,omitempty"`
+	Credential    string   `json:"credential,omitempty"`
+	Text          string   `json:"text,omitempty"`
+	Protocol      string   `json:"protocol,omitempty"`
 	SortBy
 	Page
 }
@@ -72,7 +77,7 @@ func eventsConstraint(req EventsRequest) []string {
 	eq(audit.AttrHost, req.Host)
 	eq(ingest.AttrSource, req.Source)
 	eq(audit.AttrSubsys, req.Subsys)
-	eq(ingest.AttrIdentity, req.Identity)
+	parts = append(parts, identityConstraint(req.Identity, req.EstablishedBy)...)
 	if p := strings.TrimSpace(req.Peer); p != "" {
 		eq(ingest.AttrPeerHost, hostcheck.PrimaryHost(p))
 	}
@@ -86,9 +91,36 @@ func eventsConstraint(req EventsRequest) []string {
 	return parts
 }
 
+// identityConstraint selects the records that name identity (any, when "") established as
+// establishedBy (either, when ""), as ingest.RecordIdentity establishes it.
+func identityConstraint(identity, establishedBy string) []string {
+	identity = strings.TrimSpace(identity)
+	if identity == "" && establishedBy == "" {
+		return nil
+	}
+	var alts []string
+	for _, r := range ingest.IdentityRules() {
+		if establishedBy != "" && r.EstablishedBy != establishedBy {
+			continue
+		}
+		c := ingest.IdentityConstraint(r)
+		if identity != "" {
+			c += " && " + r.Attr + " == " + store.StringLit(identity)
+		}
+		alts = append(alts, "("+c+")")
+	}
+	if len(alts) == 0 {
+		return []string{"false"}
+	}
+	return []string{"(" + strings.Join(alts, " || ") + ")"}
+}
+
 // Events lists raw records, newest first, one page at a time. It reads the raw archive only, so
 // Mode "summary" is refused.
 func (q *Querier) Events(ctx context.Context, req EventsRequest) (*EventsResult, error) {
+	if err := checkEstablishedBy(req.EstablishedBy); err != nil {
+		return nil, err
+	}
 	switch req.Mode {
 	case "", ModeAuto, ModeRaw:
 	case ModeSummary:

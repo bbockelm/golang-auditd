@@ -221,13 +221,22 @@ func TestRollup(t *testing.T) {
 	}
 
 	ids := MergeIdentities(rowsOf[IdentityRow](f, store.TableIdentDaily))
-	for _, id := range ids {
-		if id.Identity == "alice@pool" {
-			if id.Records != 3 || !slices.Equal(id.Peers.List, []string{"192.0.2.2", "198.51.100.9"}) ||
+	var admin *IdentityRow
+	for i, id := range ids {
+		switch id.Identity {
+		case "alice@pool":
+			if id.Records != 3 || id.EstablishedBy != ingest.EstablishedByAuthentication ||
+				!slices.Equal(id.Peers.List, []string{"192.0.2.2", "198.51.100.9"}) ||
 				!slices.Equal(id.Daemons.List, []string{"COLLECTOR/cm", "SCHEDD/ap1"}) {
 				t.Errorf("alice: %+v", id)
 			}
+		case "admin@pool":
+			admin = &ids[i]
 		}
+	}
+	// The app events name only an actor.
+	if admin == nil || admin.EstablishedBy != ingest.EstablishedByActor || admin.Records != 2 || admin.Denials != 1 {
+		t.Errorf("admin@pool, the actor of the app events: %+v", admin)
 	}
 
 	creds := rowsOf[CredentialRow](f, store.TableCredDaily)
@@ -420,6 +429,15 @@ func TestRawEqualsSummary(t *testing.T) {
 	if !reflect.DeepEqual(raw, stored) {
 		t.Errorf("raw %+v\nsummary %+v", raw, stored)
 	}
+	rawI, err := Identities(ctx, f.c, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := MergeIdentities(rowsOf[IdentityRow](f, store.TableIdentDaily))
+	slices.SortFunc(ids, func(a, b IdentityRow) int { return cmpStr(identityKey(a), identityKey(b)) })
+	if !reflect.DeepEqual(rawI, ids) {
+		t.Errorf("identities raw %+v\nsummary %+v", rawI, ids)
+	}
 	rawS, err := Sessions(ctx, f.c, w, "")
 	if err != nil {
 		t.Fatal(err)
@@ -428,6 +446,81 @@ func TestRawEqualsSummary(t *testing.T) {
 	slices.SortFunc(s, func(a, b SessionRow) int { return cmpStr(a.SessionRef, b.SessionRef) })
 	if len(rawS) != 2 || !reflect.DeepEqual(rawS, s) {
 		t.Errorf("sessions raw %+v\nsummary %+v", rawS, s)
+	}
+}
+
+// An auditd upgraded to a table's new Version recomputes the rows it already stored, within the
+// raw retention: audit_identity_daily rows written before identities applications named had rows
+// (no actor rows, no EstablishedBy) are replaced by the rows a fresh rollup computes, a budget's
+// worth of periods per run.
+func TestRollupRedefined(t *testing.T) {
+	f := newFixture(t)
+	f.add(standard()...)
+	f.clock = at(30 * time.Hour)
+	r := f.rollup(Config{})
+	f.once(r)
+	want := tableTexts(f)
+	ctx := context.Background()
+
+	// As the earlier auditd left them: per day, the authenticated identities' rows without
+	// EstablishedBy, keyed by name, and no table version in the state.
+	byPeriod := map[int64][]keyedAd{}
+	for _, row := range rowsOf[IdentityRow](f, store.TableIdentDaily) {
+		if row.EstablishedBy != ingest.EstablishedByAuthentication {
+			continue
+		}
+		ad, err := toAd(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ad.Delete("EstablishedBy")
+		byPeriod[row.Period] = append(byPeriod[row.Period], keyedAd{key: rowKey(store.TableIdentDaily, row.Period, row.Identity), ad: ad})
+	}
+	for _, p := range []int64{day0.Unix(), day0.Add(24 * time.Hour).Unix()} {
+		if err := r.writePeriod(ctx, store.TableIdentDaily, p, byPeriod[p]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, states, err := r.loadState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	states[store.TableIdentDaily].version = 0
+	if err := r.writeStates(ctx, states, f.clock, nil); err != nil {
+		t.Fatal(err)
+	}
+	old := tableTexts(f)
+	if reflect.DeepEqual(old[store.TableIdentDaily], want[store.TableIdentDaily]) {
+		t.Fatal("the earlier rows are the current ones")
+	}
+	// Read as they are, the earlier rows are identities authentication established.
+	for _, row := range MergeIdentities(rowsOf[IdentityRow](f, store.TableIdentDaily)) {
+		if row.EstablishedBy != ingest.EstablishedByAuthentication {
+			t.Errorf("an earlier row read as %+v", row)
+		}
+	}
+
+	// No new records: only the redefined table is recomputed, one period per run.
+	f.clock = f.clock.Add(time.Hour)
+	small := f.rollup(Config{Budget: 1})
+	if rep := f.once(small); rep.Recomputed != 1 || rep.Pending != 1 {
+		t.Errorf("first run after the upgrade: %+v", rep)
+	}
+	if rep := f.once(small); rep.Recomputed != 1 || rep.Pending != 0 {
+		t.Errorf("second run after the upgrade: %+v", rep)
+	}
+	if got := tableTexts(f); !reflect.DeepEqual(got, want) {
+		t.Errorf("after the upgrade:\n got %v\nwant %v", got, want)
+	}
+	if rep := f.once(small); rep.Recomputed != 0 {
+		t.Errorf("a run after the recompute recomputed %d periods", rep.Recomputed)
+	}
+	_, states, err = r.loadState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := states[store.TableIdentDaily].version; v != 1 {
+		t.Errorf("state version %d", v)
 	}
 }
 

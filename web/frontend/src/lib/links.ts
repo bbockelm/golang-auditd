@@ -13,6 +13,7 @@ export interface EventFilters {
   source?: string;
   subsys?: string;
   identity?: string;
+  establishedBy?: string;
   peer?: string;
   actor?: string;
   onBehalfOf?: string;
