@@ -17,7 +17,9 @@
 // A table's Version numbers the definition of its rows. When it is above the version
 // audit_rollup_state records for the table, as after an upgrade that changes what the rows hold,
 // every period the archive holds rows for becomes pending, so the table's existing rows are
-// recomputed under the new definition.
+// recomputed under the new definition; except the oldest such period when it already has rows,
+// since records before the oldest the archive holds may have been evicted from it, whatever the
+// archive's retention.
 package summary
 
 import (
@@ -192,10 +194,11 @@ func (r *Rollup) Once(ctx context.Context) (Report, error) {
 		}
 	}
 	// With no watermark, hours is already every hour the archive holds.
-	redefined, err := r.redefine(ctx, states, hours, watermark == 0)
+	redefined, kept, err := r.redefine(ctx, states, hours, watermark == 0)
 	if err != nil {
 		return rep, fmt.Errorf("finding the periods of a redefined table: %w", err)
 	}
+	rep.Skipped += kept
 	if len(hours) > 0 || redefined {
 		if err := r.writeStates(ctx, states, start, nil); err != nil {
 			return rep, err
@@ -258,31 +261,48 @@ func (r *Rollup) dirtyHours(ctx context.Context, watermark int64) ([]int64, erro
 }
 
 // redefine makes every period the archive holds rows for pending in each table whose Version is
-// above the version its state records, and brings the state up to the Version. It reports
-// whether any table was. all, when read is set, is every hour the archive holds.
-func (r *Rollup) redefine(ctx context.Context, states map[string]*tableState, all []int64, read bool) (bool, error) {
-	changed := false
+// above the version its state records, and brings the state up to the Version. The oldest such
+// period keeps the rows it has: the archive may have evicted part of it. It reports whether any
+// table was redefined, and how many periods it kept. all, when read is set, is every hour the
+// archive holds.
+func (r *Rollup) redefine(ctx context.Context, states map[string]*tableState, all []int64, read bool) (changed bool, kept int, err error) {
 	for _, t := range r.tables {
 		st := states[t.Name]
 		if st.version >= t.Version {
 			continue
 		}
 		if !read {
-			var err error
 			if all, err = r.dirtyHours(ctx, 0); err != nil {
-				return false, err
+				return false, kept, err
 			}
 			read = true
 		}
-		for _, h := range all {
-			st.pending[PeriodOf(time.Unix(0, h), t.Period).Unix()] = true
+		if len(all) > 0 {
+			oldest := PeriodOf(time.Unix(0, slices.Min(all)), t.Period).Unix()
+			has, err := r.hasRows(ctx, t.Name, oldest)
+			if err != nil {
+				return false, kept, err
+			}
+			for _, h := range all {
+				p := PeriodOf(time.Unix(0, h), t.Period).Unix()
+				if p == oldest && has {
+					continue
+				}
+				st.pending[p] = true
+			}
+			if has && !st.pending[oldest] {
+				r.log.Warn("not recomputing a redefined summary table's oldest period: the archive may no longer hold all of it",
+					"table", t.Name, "period", time.Unix(oldest, 0).UTC().Format(time.RFC3339))
+				st.skipped++
+				kept++
+			}
 		}
 		r.log.Info("summary table redefined; recomputing every period the archive holds", "table", t.Name,
 			"from_version", st.version, "to_version", t.Version, "pending", len(st.pending))
 		st.version = t.Version
 		changed = true
 	}
-	return changed, nil
+	return changed, kept, nil
 }
 
 // recompute recomputes up to Budget of a table's pending periods, newest first, removing each
@@ -468,8 +488,10 @@ func (r *Rollup) writeStates(ctx context.Context, states map[string]*tableState,
 				ad.InsertAttr(AttrCoveredThrough, st.coveredThrough)
 			}
 			ad.InsertAttr(AttrSkipped, st.skipped)
-			if st.version > 0 {
-				ad.InsertAttr(AttrVersion, int64(st.version))
+			// Never above the table's own version: an earlier auditd run after a later one keeps
+			// the rows of its own definition, which the later one must recompute when it runs again.
+			if v := min(st.version, t.Version); v > 0 {
+				ad.InsertAttr(AttrVersion, int64(v))
 			}
 			ad.InsertAttr(AttrLastRun, now.Unix())
 			if err := errs[t.Name]; err != nil {
