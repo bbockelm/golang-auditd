@@ -668,3 +668,59 @@ func TestRowRoundTrip(t *testing.T) {
 		t.Errorf("round trip:\n got %+v\nwant %+v", rows[0], in)
 	}
 }
+
+// Rows whose group values differ, however they are spelled, have keys of their own: an identity
+// "n\x1factor" that authentication established and the actor "n" are two rows.
+func TestRowKeysDistinct(t *testing.T) {
+	f := newFixture(t)
+	f.add(ev{at: at(time.Hour), attrs: map[string]string{audit.AttrType: "auth.attempt", audit.AttrUser: "n\x1factor"}},
+		ev{at: at(2 * time.Hour), attrs: map[string]string{audit.AttrType: "app.api.submit", audit.AttrActor: "n"}})
+	f.clock = at(30 * time.Hour)
+	f.once(f.rollup(Config{}))
+	rows := rowsOf[IdentityRow](f, store.TableIdentDaily)
+	if len(rows) != 2 {
+		t.Errorf("identity rows %+v", rows)
+	}
+	if a, b := rowKey("t", 1, "a\x1fb", "c"), rowKey("t", 1, "a", "b\x1fc"); a == b {
+		t.Error("two groups share a key")
+	}
+}
+
+// Rows stored under keys rowKey no longer makes are replaced when their period is recomputed, not
+// kept beside the new ones.
+func TestRollupReplacesOtherKeys(t *testing.T) {
+	f := newFixture(t)
+	f.add(standard()...)
+	f.clock = at(30 * time.Hour)
+	r := f.rollup(Config{})
+	f.once(r)
+	want := tableTexts(f)
+	ctx := context.Background()
+	for _, table := range store.SummaryTables() {
+		byPeriod := map[int64][]keyedAd{}
+		texts, err := f.c.QueryTable(ctx, table, "true", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, text := range texts {
+			ad, err := store.ParseAd(text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, _ := ad.EvaluateAttrInt("Period")
+			byPeriod[p] = append(byPeriod[p], keyedAd{key: fmt.Sprintf("earlier-%d", i), ad: ad})
+		}
+		for p, rows := range byPeriod {
+			if err := r.writePeriod(ctx, table, p, rows); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := f.c.DeleteWhereTable(ctx, store.TableRollupState, "true"); err != nil {
+		t.Fatal(err)
+	}
+	f.once(f.rollup(Config{}))
+	if got := tableTexts(f); !reflect.DeepEqual(got, want) {
+		t.Errorf("after recomputing:\n got %v\nwant %v", got, want)
+	}
+}

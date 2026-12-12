@@ -174,8 +174,7 @@ func Hourly(ctx context.Context, db AggDB, w Window) ([]HourlyRow, error) {
 	return out, nil
 }
 
-// hourlyParts are an hourly row's group values. OpeningProtocol is added only when set, so rows
-// without one keep the key they had before it existed.
+// hourlyParts are an hourly row's group values; OpeningProtocol only when set.
 func hourlyParts(r HourlyRow) []string {
 	parts := []string{r.Type, r.Outcome, r.Reason, r.Subsys, r.Host}
 	if r.Opening != "" {

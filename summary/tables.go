@@ -6,7 +6,6 @@ import (
 
 	"github.com/PelicanPlatform/classad/classad"
 
-	"github.com/bbockelm/golang-auditd/ingest"
 	"github.com/bbockelm/golang-auditd/store"
 )
 
@@ -103,14 +102,8 @@ func Tables() []Table {
 	}
 }
 
-// identityParts are an identity row's group values. An identity authentication established keeps
-// the key its row had before EstablishedBy existed.
-func identityParts(r IdentityRow) []string {
-	if r.EstablishedBy == ingest.EstablishedByAuthentication {
-		return []string{r.Identity}
-	}
-	return []string{r.Identity, r.EstablishedBy}
-}
+// identityParts are an identity row's group values.
+func identityParts(r IdentityRow) []string { return []string{r.Identity, r.EstablishedBy} }
 
 // TableNamed returns the summary table with this name.
 func TableNamed(name string) (Table, bool) {

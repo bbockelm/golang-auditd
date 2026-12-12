@@ -243,12 +243,16 @@ type ActorRow struct {
 }
 
 // rowKey is a summary row's key in its table: a digest of the table, the period and the row's
-// group, so a recomputed row replaces the one before it.
+// group, so a recomputed row replaces the one before it. Each part is length-prefixed: parts come
+// from records (an Actor, a Type), and no choice of them makes two groups' keys the same.
+//
+// Changing how keys are made needs no table Version: a period is written whole, and its rows under
+// keys no longer made are removed then (see writePeriod); rows are read by Period, not by key.
 func rowKey(table string, period int64, parts ...string) string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "%s\x1f%d", table, period)
 	for _, p := range parts {
-		_, _ = fmt.Fprintf(h, "\x1f%s", p)
+		_, _ = fmt.Fprintf(h, "\x1f%d:%s", len(p), p)
 	}
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
