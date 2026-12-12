@@ -1,0 +1,147 @@
+# Export policy for the ospool-ccb2 honeypot CCB: the internet scanners that reach it.
+#
+#   htcondor-audit-query export -policy honeypot-export-policy.yaml \
+#       -recipient LABEL -since 7d -out DIR [-asn ip2asn-v4.tsv -asn ip2asn-v6.tsv] [-dry-run]
+#
+# An attribute not named here is left out of the export.
+version: 1
+description: Connections to an unused CCB broker, nearly all from internet scanners.
+
+# Only the honeypot's records. Source is the auditd source name.
+select:
+  Source: [ospoolccb2]
+  Type:
+    - handshake.failed
+    - auth.attempt
+    - authz.allowed
+    - authz.denied
+    - command.failed
+    - app.ccb.*        # register, request, lockout.start/end/lifted/vouched
+    - audit.dropped    # what the broker's rate limit kept out of its journal
+
+addresses:
+  # An address is kept in the clear only when it is outside these networks and never established
+  # an identity in any record of the archive. Every other address is truncated to /24 or /48.
+  non_attacker: truncate
+  # Added to RFC 1918, loopback, link-local, ULA and CGNAT: UW-Madison and CHTC.
+  internal_networks:
+    - 128.104.0.0/16
+    - 128.105.0.0/16
+    - 144.92.0.0/16
+    - 2607:f388::/32
+  # Leave out records from internal peers: auditd's own reads of the journal, and Kubernetes
+  # tcpSocket probes (handshake.failed, no_data, from the node addresses).
+  exclude_internal_peers: true
+
+attributes:
+  Time: keep
+  Type: keep
+  Outcome: keep
+  Reason: keep
+  Stage: keep
+  Direction: keep
+  Subsys: keep
+  Opening: keep             # at most eight bytes the peer sent, in hex
+  OpeningProtocol: keep
+  Command: keep
+  CommandName: keep
+  Levels: keep
+  Limits: keep
+  AuthMethod: keep
+  CryptoMethod: keep
+  Authenticated: keep
+  Encrypted: keep
+
+  Peer: {action: address, enrich: true}
+  SessionPeer: address
+  PeerHost: drop            # Peer's host again
+  SessionPeerHost: drop
+
+  # Our own broker.
+  Host: pseudonymize:host
+  DaemonName: pseudonymize:host
+
+  # Identities and credentials. A scanner has none; whoever does is pseudonymized.
+  User: {action: pseudonymize, class: user, keep_values: [unauthenticated@unmapped]}
+  AuthenticatedAs: pseudonymize:user
+  Identity: {action: pseudonymize, class: user, keep_values: [unauthenticated@unmapped]}
+  Actor: pseudonymize:user
+  OnBehalfOf: pseudonymize:user
+  Credential: drop          # its parts follow, flattened
+  CredKey: pseudonymize:credential
+  CredJti: pseudonymize:credential
+  CredKeyId: pseudonymize:credential
+  CredCertSHA256: pseudonymize:credential
+  CredSubject: pseudonymize:user
+  CredCertSubject: pseudonymize:user
+  CredIssuer: pseudonymize:issuer
+  CredCertIssuer: pseudonymize:issuer
+  SessionRef: pseudonymize:session
+
+  # audit.dropped: how many events of each kind the rate limit kept out.
+  Dropped: keep
+  DroppedTotal: keep
+  DroppedKinds: keep
+  FirstDropTime: keep
+  SampleWeight: keep
+
+  # Free text, and the journal's own bookkeeping.
+  Error: drop
+  Source: drop
+  StreamId: drop
+  Seq: drop
+  PrevHash: drop
+  LineHash: drop
+  IngestTime: drop
+
+by_type:
+  "app.ccb.*":
+    Details.Op: keep
+    Details.Mode: keep
+    Details.Transport: keep
+    Details.Authenticated: keep
+    Details.AuthMethod: keep
+    Details.Limit: keep
+    Details.LimitScope: keep
+    Details.StreamingRequired: keep
+    Details.CarrierHop: keep
+    Details.TargetCarrier: keep
+    Details.Carrier: keep
+    Details.ReconnectRefused: keep
+    Details.ReturnAddress: address      # where the requester asked to be called back
+    Details.Contact: address            # the address a registrant gave
+    Details.PriorHop: address
+    Details.OriginalRequester: pseudonymize:user
+    Details.Class: drop                 # the broker's own limit class names
+    Details.Route: drop
+    Details.CCBID: drop                 # the registration a request matched: ours
+    Target: drop                        # the name a target registered under
+
+  # What a requester sent: the ccbid it asked for, and its name. Kept only when the requester is
+  # an attacker; from anyone else they are dropped.
+  "app.ccb.request":
+    Subject: {action: keep, free_text: true, attacker_only: true}
+    Details.Name: {action: keep, free_text: true, attacker_only: true}
+
+  # The registrant's name and the ccbid it tried to reclaim, likewise. Subject is the ccbid the
+  # broker assigned.
+  "app.ccb.register":
+    Subject: drop
+    Details.Name: {action: keep, free_text: true, attacker_only: true}
+    Details.ClaimedCCBID: {action: keep, free_text: true, attacker_only: true}
+
+  # Lockouts: Subject is the locked-out source (an address, or its network).
+  "app.ccb.lockout.*":
+    Subject: address
+    Actor: drop                         # who lifted it: the broker itself
+    Details.Duration: keep
+    Details.Until: keep
+    Details.Strike: keep
+    Details.Mode: keep
+    Details.Refused: keep
+    Details.Reasons: keep
+    Details.Fingerprints: keep
+    Details.Methods: keep
+    Details.Registrations: keep
+    Details.LastVouch: keep
+    Details.Cause: drop

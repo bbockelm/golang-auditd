@@ -65,9 +65,16 @@ func Locate(cfg *config.Config, explicit string) (string, error) {
 // Dial connects to the HTCondorDB at addr and authenticates with cfg's CLIENT security
 // settings, as this process's own identity. tokenFile, when set, is the only token offered.
 func Dial(ctx context.Context, cfg *config.Config, addr, tokenFile string) (*dbrpc.Client, func(), error) {
+	c, closeFn, _, err := DialIdentity(ctx, cfg, addr, tokenFile)
+	return c, closeFn, err
+}
+
+// DialIdentity is Dial, and also returns the identity the HTCondorDB authenticated this client
+// as, as the server reported it ("" when it reported none).
+func DialIdentity(ctx context.Context, cfg *config.Config, addr, tokenFile string) (*dbrpc.Client, func(), string, error) {
 	sec, err := htcondor.GetSecurityConfig(cfg, DBSessionCommand, "CLIENT")
 	if err != nil {
-		return nil, nil, fmt.Errorf("building client security config: %w", err)
+		return nil, nil, "", fmt.Errorf("building client security config: %w", err)
 	}
 	sec.Command = DBSessionCommand
 	// The HTCondorDB grants writes by identity; an anonymous connection is read-only.
@@ -82,16 +89,20 @@ func Dial(ctx context.Context, cfg *config.Config, addr, tokenFile string) (*dbr
 	defer cancel()
 	cl, err := cedarclient.ConnectAndAuthenticate(cctx, addr, sec)
 	if err != nil {
-		return nil, nil, fmt.Errorf("connecting to the HTCondorDB at %s: %w", addr, err)
+		return nil, nil, "", fmt.Errorf("connecting to the HTCondorDB at %s: %w", addr, err)
 	}
 	var attrs map[string]string
+	identity := ""
 	if neg := cl.GetSecurityNegotiation(); neg != nil {
 		attrs = neg.SessionAttrs
+		if neg.Authentication {
+			identity = neg.User
+		}
 	}
 	// The connection outlives the dial: its I/O is bounded by each call's context, and the
 	// returned func closes it.
 	dbc := dbrpc.NewClient(dbrpc.NewCedarConn(context.Background(), cl.GetStream()), dbrpc.WithPeerSessionAttrs(attrs))
-	return dbc, func() { _ = dbc.Close(); _ = cl.Close() }, nil
+	return dbc, func() { _ = dbc.Close(); _ = cl.Close() }, identity, nil
 }
 
 // Dialer returns a store.Dialer that locates the HTCondorDB and dials it on each call, with the

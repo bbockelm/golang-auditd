@@ -125,6 +125,18 @@ HTCONDORDB_TABLE_INVENTORY_CHANGES_OWNER = $(AUDITD_IDENTITY)
 
 With the owners set, no other client, DAEMON included, can write, delete from or truncate them. Readers need READ. Restrict `ALLOW_READ` on this HTCondorDB to the people who may see audit data.
 
+The export tables (see Exports) are written by `htcondor-audit-query export` and `reidentify`, as the person who runs them, not by auditd. Make the people who export and re-identify their only writers:
+
+```conf
+AUDIT_EXPORTERS = alice@example.org bob@example.org
+ALLOW_WRITE = $(ALLOW_WRITE) $(AUDIT_EXPORTERS)
+HTCONDORDB_TABLE_AUDIT_EXPORTS_OWNER = $(AUDIT_EXPORTERS)
+HTCONDORDB_TABLE_AUDIT_EXPORT_PSEUDONYMS_OWNER = $(AUDIT_EXPORTERS)
+HTCONDORDB_TABLE_AUDIT_EXPORT_REIDENTIFICATIONS_OWNER = $(AUDIT_EXPORTERS)
+```
+
+The pseudonym mapping is readable by anyone with READ here, as the archive it maps is.
+
 auditd needs nothing on the client side beyond authenticating as itself.
 
 ### auditd
@@ -592,10 +604,86 @@ htcondor-audit-query [-db ADDR] [-token FILE] [-timeout DUR] [-json] COMMAND [AR
 | `coverage` | Present daemons whose audit trail is not collected. |
 | `changes [-since 0] [-kind K] [-daemon NAME]` | Inventory changes, newest first. |
 | `text-indexes [-add]` | The `audit` archive's text indexes; `-add` adds the missing ones. |
+| `export -recipient L -policy F -out DIR [-since 24h] [-until 0] [-asn F]... [-dry-run]` | A de-identified snapshot for someone outside the site (see Exports). |
+| `reidentify -export ID [-reason TEXT] PSEUDONYM...` | The values an export's pseudonyms stand for; each lookup is recorded first. |
+| `exports` | The exports made, newest first. |
 
 Every command takes `-json`. Windowed commands take `-since` and `-until` (durations back from now; `-since 0` is everything) and `-mode auto|raw|summary`; long results take `-limit` and `-cursor` (the cursor a page prints). Flags may follow the arguments. `-db` defaults to `AUDITD_HTCONDORDB`, then the local HTCondorDB.
 
 The `query` package's `Querier` is the API behind these commands: one method per command, each taking a request struct and returning a JSON-ready result with a `Basis` (what was read, the window, why) and, for long results, a page cursor. User input reaches constraints only as quoted string literals.
+
+## Exports
+
+`htcondor-audit-query export` writes a snapshot of the records a policy selects, de-identified for someone outside the site:
+
+```sh
+htcondor-audit-query export -policy honeypot-export-policy.yaml -recipient univ-x-lab \
+    -since 7d -out /srv/exports/univ-x-2026-12 \
+    -asn ip2asn-v4.tsv -asn ip2asn-v6.tsv.gz -dry-run
+```
+
+It writes, into a directory that must not exist or be empty:
+
+- `records.jsonl`: one JSON object per record, oldest first, holding only the attributes the policy keeps, pseudonymizes, truncates or derives.
+- `manifest.json`: the export id, recipient, window, the policy's rules and SHA-256 (its source names and internal networks withheld), the enrichment datasets, a schema (each attribute, its treatment, and the record types it appears in) and counts.
+- `REVIEW.txt`: for a person to read before the export leaves the site: the sources and record types exported, record counts, each attribute and its treatment, the distinct peers in the clear, truncated, pseudonymized and excluded, the pseudonyms by class, what was dropped, and, flagged loudly with sample values, any free-text attribute the policy allowlists.
+
+`-dry-run` writes `REVIEW.txt` only, and touches no table. A real export stores its pseudonym mapping and its `audit_exports` row before it puts `records.jsonl` in place; if they cannot be stored, no records file is left.
+
+### Policy
+
+A policy is YAML (or JSON). `examples/honeypot-export-policy.yaml` exports the `ospoolccb2` honeypot CCB's records.
+
+```yaml
+version: 1
+select:                      # which records: every attribute must match
+  Source: [ospoolccb2]       # required: the auditd source names
+  Type: [handshake.failed, "app.ccb.*"]   # optional; "*" ends a prefix
+addresses:
+  non_attacker: truncate     # or pseudonymize
+  internal_networks: [128.104.0.0/16]     # added to the defaults
+  exclude_internal_peers: true
+attributes:                  # for every record type
+  Time: keep
+  Peer: {action: address, enrich: true}
+  User: {action: pseudonymize, class: user, keep_values: [unauthenticated@unmapped]}
+  Details.Op: keep           # a path into a nested ad
+  Error: drop
+by_type:                     # per record type, over attributes
+  "app.ccb.request":
+    Subject: {action: keep, free_text: true, attacker_only: true}
+```
+
+- **`select`** names the records. `Source` is required, so no export takes the whole archive by default; further attributes (`Type`, or any other record attribute) narrow it. A record lacking a selected attribute is not selected. The selection is sent to the HTCondorDB as a constraint and checked again on every row read back.
+- **Actions**: `keep`; `drop`; `pseudonymize` (with a `class`: `pseudonymize:user` for short); `truncate` (an address to its /24 or /48); `address` (the attacker rule, below). An attribute the policy does not name is dropped; so is one whose nested attributes are named but whose value is not an ad.
+- **Free text**: `Error`, `Detail`, `Subject`, `Target`, and the `Details` attributes `Name`, `Error`, `Cause`, `Contact`, `ReturnAddress`, `ClaimedCCBID`, `Route` and `PriorHop` (plus the policy's `free_text` list) hold text a person or a peer wrote. Keeping one, or an ad holding one, needs `free_text: true`, and the review lists every one kept.
+- **`attacker_only: true`** keeps a value only on records whose `Peer` is an attacker's, and drops it on every other.
+- **`by_type`**: every entry whose pattern matches a record's type applies, least specific first (`*`, then longer prefixes, then the exact type). A rule on a path replaces the rules on paths that contain it or that it contains.
+- **Pseudonyms** are `<class>:<16 random base32 characters>`, from `crypto/rand`, never derived from the value: consistent within one export, different in every other, so two exports cannot be joined on them.
+
+**The attacker rule.** An address is kept in the clear only when it is outside the internal networks and never established an identity in any record of any source in the archive, at any time, not only in the window and not only in the selected sources: the `Peer` (or `SessionPeer`) of a record whose `Identity` names someone (`unauthenticated@*` and `anonymous@*` do not), or of an application event with an `Actor` that does not say it went unauthenticated (`Details.Authenticated = false`) and is not a CCB lockout record. Every other address gets `non_attacker`; a host name is pseudonymized as `host:`. The internal networks are RFC 1918, loopback, link-local, ULA and CGNAT, plus `internal_networks` (`default_internal_networks: false` drops the defaults). Kubernetes tcpSocket probes, `handshake.failed` with `Reason` `no_data` from node addresses, are internal; `exclude_internal_peers` leaves out every record whose `Peer` is internal, and the manifest and review count them.
+
+**Enrichment.** `-asn` takes ip2asn datasets (`range_start range_end AS_number country_code AS_description`, tab-separated; IPv4, IPv6 or combined; `.gz` read through gzip). An `address` or `truncate` rule with `enrich: true` adds `<Name>ASN`, `<Name>Country` and `<Name>ASName`, looked up with the full address before it is truncated or pseudonymized. The manifest lists each dataset's name and SHA-256, and says the values describe each address as of the dataset's date, not the record's. Nothing is downloaded and no address is looked up anywhere else.
+
+### Re-identification
+
+```sh
+htcondor-audit-query reidentify -export exp-20261212T150000Z-3f9a0c1d2e4b -reason "INC-123" user:mfrgg2lbnfxgq3dp
+```
+
+It reads `audit_export_pseudonyms` and prints each pseudonym's class and value. Each lookup (who, when, export, pseudonym, whether found, the reason) is appended to `audit_export_reidentifications` before anything is printed; if it cannot be, nothing is. `exports` lists the exports made.
+
+### Tables
+
+All three are archives, appended to only, with no retention: a mapping lasts as long as anyone may need to re-identify an export.
+
+| Table | One row per | Attributes |
+|---|---|---|
+| `audit_exports` | export | `ExportId`, `Recipient`, `ExportTime`, `WindowStart`, `WindowEnd` (Unix seconds), `PolicySHA256`, `PolicyBase64` (the policy file), `DatasetsBase64`, `ManifestBase64` (JSON), `Records`, `Excluded`, `Pseudonyms`, `RunBy` (the identity the HTCondorDB authenticated), `RunByOSUser` |
+| `audit_export_pseudonyms` | pseudonym issued | `ExportId`, `Recipient`, `Class`, `Pseudonym`, `ValueBase64`, `Value` (when old-ClassAd text can carry it: no backslash or control character), `ExportTime` |
+| `audit_export_reidentifications` | lookup | `LookupTime`, `ExportId`, `Pseudonym`, `Found`, `Class`, `RunBy`, `RunByOSUser`, `Reason` |
+
+An export whose `audit_exports` row is missing did not complete. The commands create the tables on first use.
 
 ## Development
 
@@ -635,6 +723,7 @@ The unit tests use a real dbrpc server over an in-process catalog (`internal/dbt
 | `summary` | The summary tables: computing, catching up, retention, merging periods. |
 | `inventory` | Collector snapshots, change detection, the version filter. |
 | `dbconn` | Locating and dialing an HTCondorDB over CEDAR. |
+| `export` | Export policies, the attacker rule, pseudonyms, enrichment, re-identification. |
 | `web/api` | The endpoint table: the JSON API, the OpenAPI document and the MCP tools. |
 | `web/auth` | Browser sign-in, the OAuth authorization server for MCP clients, the access policy. |
 | `web/server` | The web tier: routes, sign-in in front of everything, the access records. |
