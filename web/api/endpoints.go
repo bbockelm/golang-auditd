@@ -138,7 +138,8 @@ var Endpoints = []Endpoint{
 		fmt.Sprintf("Raw audit records, newest first, a page at a time (at most %d a page). Filters that must all "+
 			"hold: type (a prefix of the record type: auth., app., session.created), outcome (any of those listed), "+
 			"host, source, subsys, identity (the identity authentication established, else the actor an application "+
-			"named, as identities counts it), establishedBy (authentication or actor), peer, actor, onBehalfOf, "+
+			"named, as identities counts it; identityExact=true matches it case included), establishedBy "+
+			"(authentication or actor), peer, actor, onBehalfOf, "+
 			"session (a SessionRef), credential (a jti, "+
 			"certificate fingerprint or CredKey), protocol (the protocol of a failed handshake's opening bytes) and text (a full-text query, as search takes it). Each record "+
 			"carries the attributes a listing shows; the record tool returns one whole, by its source, streamId "+

@@ -21,6 +21,7 @@ const defaults = {
   source: '',
   subsys: '',
   identity: '',
+  identityExact: '',
   establishedBy: '',
   peer: '',
   actor: '',
@@ -75,6 +76,8 @@ export default function Events() {
         onSubmit={(f) => {
           const next: Partial<Record<Key, string>> = { since: filters.since, until: filters.until };
           for (const fl of fields) next[fl.name] = String(f.get(fl.name) ?? '');
+          // An exact match, as an identities row asks for, holds while its identity is kept.
+          next.identityExact = next.identity === filters.identity ? filters.identityExact : '';
           set(next);
         }}
       >

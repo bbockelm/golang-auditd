@@ -60,7 +60,7 @@ export default function Identities() {
           setIdentity(String(f.get('identity') ?? '').trim());
         }}
       >
-        <WindowControls since={since} setSince={(v) => (setCursors(['']), setSince(v))} mode={mode} setMode={setMode} />
+        <WindowControls since={since} setSince={(v) => (setCursors(['']), setSince(v))} mode={mode} setMode={(v) => (setCursors(['']), setMode(v))} />
         <TextField label="Identity" name="identity" placeholder="alice@example.org" />
         <Select
           label="Established by"
@@ -103,8 +103,8 @@ export default function Identities() {
             </thead>
             <tbody>
               {rows.map((r) => {
-                // The records behind a row: those naming the identity, established the row's way.
-                const of = { identity: r.identity, establishedBy: r.establishedBy, since };
+                // The records behind a row: those naming the identity, exactly, established the row's way.
+                const of = { identity: r.identity, identityExact: 'true', establishedBy: r.establishedBy, since };
                 return (
                   <tr key={`${r.identity}|${r.establishedBy}`}>
                     <Td mono>{r.identity ? <IdentityLink id={r.identity} since={since} /> : <span className="text-ink-400">(none recorded)</span>}</Td>

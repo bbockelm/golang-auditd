@@ -4,6 +4,7 @@ import { Fragment, useState } from 'react';
 import { useAPI } from '@/lib/api';
 import type { AuditRecord, RecordResult } from '@/lib/types';
 import { formatTime, recordTime, str } from '@/lib/format';
+import { recordIdentity } from '@/lib/identity';
 import { text, time, useClientSort, type SortSpec, type SortState, type TableSort } from '@/lib/sort';
 import { CredentialLink, EventsLink, IdentityLink, SessionLink } from './Links';
 import { Opening, RecordNotes } from './Opening';
@@ -17,7 +18,7 @@ export function recordKey(r: AuditRecord): { source: string; stream: string; seq
   return { ...key, seq: typeof r.Seq === 'number' ? r.Seq : undefined };
 }
 
-const identityOf = (r: AuditRecord) => str(r.Identity) || str(r.User) || str(r.AuthenticatedAs);
+const identityOf = (r: AuditRecord) => recordIdentity(r).name;
 const detailOf = (r: AuditRecord) =>
   [str(r.CommandName), str(r.AuthMethod), str(r.Reason), str(r.Error), str(r.Subject), str(r.Target)].filter(Boolean).join(' · ');
 
@@ -97,7 +98,7 @@ export function RecordTable({
         <tbody>
           {s.apply(records).map((r, i) => {
             const ref = str(r.SessionRef);
-            const identity = identityOf(r);
+            const { name: identity, establishedBy } = recordIdentity(r);
             const actor = str(r.Actor);
             const peerHost = str(r.PeerHost);
             const rowKey = `${str(r.Source)}/${str(r.StreamId)}/${str(r.Seq)}/${str(r.CheckKey)}`;
@@ -138,7 +139,13 @@ export function RecordTable({
                     )}
                   </Td>
                   <Td>
-                    {identity && <IdentityLink id={identity} />}
+                    {identity && establishedBy === 'actor' ? (
+                      <span title="An application named it as the actor; no identity was authenticated">
+                        <IdentityLink id={identity} establishedBy="actor" /> <span className="text-xs text-ink-500">(actor)</span>
+                      </span>
+                    ) : (
+                      identity && <IdentityLink id={identity} />
+                    )}
                     {actor && actor !== identity && (
                       <div className="text-xs">
                         actor <EventsLink filter={{ actor }}>{actor}</EventsLink>

@@ -3,7 +3,7 @@
 import { useAPI } from '@/lib/api';
 import type { CredentialRow, CredentialsResult, EventsResult, IdentitiesResult, IdentityRow, SessionRow, SessionsResult } from '@/lib/types';
 import { formatCount, formatTime, fromNanos } from '@/lib/format';
-import { credentialsHref, eventsHref, sessionsHref } from '@/lib/links';
+import { credentialsHref, eventsHref, identityHref, sessionsHref } from '@/lib/links';
 import { useURLFilters } from '@/lib/url';
 import { credentialColumns, sessionColumns } from '@/lib/columns';
 import { establishedByNote } from '@/lib/labels';
@@ -16,18 +16,18 @@ import { PageHeader, Section } from '@/components/Shell';
 import { Empty, ErrorBox, Loading } from '@/components/States';
 import { SortNote, Table, Td, Th } from '@/components/Table';
 
-const defaults = { id: '', since: '7d' };
+const defaults = { id: '', since: '7d', establishedBy: '' };
 
 const sessionSort: SortSpec<SessionRow> = { columns: sessionColumns, arrival: { key: 'last', dir: 'desc' } };
 const credentialSort: SortSpec<CredentialRow> = { columns: credentialColumns, arrival: { key: 'last', dir: 'desc' } };
 
 export default function Identity() {
   const { filters, set, key } = useURLFilters(defaults);
-  const { id, since } = filters;
-  const summary = useAPI<IdentitiesResult>(id ? 'identities' : null, { identity: id, since });
+  const { id, since, establishedBy } = filters;
+  const summary = useAPI<IdentitiesResult>(id ? 'identities' : null, { identity: id, since, establishedBy });
   const sessions = useAPI<SessionsResult>(id ? 'sessions' : null, { identity: id, since, limit: 20 });
   const creds = useAPI<CredentialsResult>(id ? 'credentials' : null, { identity: id, since, limit: 20 });
-  const events = useAPI<EventsResult>(id ? 'events' : null, { identity: id, since, limit: 25 });
+  const events = useAPI<EventsResult>(id ? 'events' : null, { identity: id, establishedBy, since, limit: 25 });
   const acted = useAPI<EventsResult>(id ? 'events' : null, { actor: id, since, limit: 1 });
   const rows = summary.data?.rows ?? [];
   const sessionOrder = useClientSort(sessionSort);
@@ -41,13 +41,18 @@ export default function Identity() {
       </PageHeader>
       <Toolbar key={key} onSubmit={(f) => set({ since, id: String(f.get('id') ?? '') })}>
         <TextField label="Identity" name="id" defaultValue={id} placeholder="alice@example.org" wide />
-        <WindowControls since={since} setSince={(v) => set({ id, since: v })} />
+        <WindowControls since={since} setSince={(v) => set({ id, since: v, establishedBy })} />
         <Button>Show</Button>
       </Toolbar>
       {!id && <Empty>Name an identity, or open one from the Identities page.</Empty>}
       {id && (
         <>
           <Section title="Summary">
+            {establishedBy && (
+              <p className="text-sm">
+                Only as established by {establishedBy}. <A href={identityHref(id, since)}>Every way</A>.
+              </p>
+            )}
             <BasisNote basis={summary.data?.basis} />
             <ErrorBox error={summary.error} />
             {summary.loading ? (
@@ -55,7 +60,7 @@ export default function Identity() {
             ) : rows.length === 0 ? (
               summary.data && <Empty>No records name this identity in the window.</Empty>
             ) : (
-              rows.map((row) => <IdentitySummary key={`${row.identity}|${row.establishedBy}`} id={id} since={since} row={row} />)
+              rows.map((row) => <IdentitySummary key={`${row.identity}|${row.establishedBy}`} since={since} row={row} />)
             )}
             {(acted.data?.records ?? []).length > 0 && (
               <p className="text-sm">
@@ -142,7 +147,7 @@ export default function Identity() {
             <SortNote pageOnly={credentialOrder.pageOnly} partial={!!creds.data?.next} />
           </Section>
 
-          <Section title="Latest records" aside={<A href={eventsHref({ identity: id, since })}>All its records</A>}>
+          <Section title="Latest records" aside={<A href={eventsHref({ identity: id, establishedBy, since })}>All its records</A>}>
             <BasisNote basis={events.data?.basis} />
             <ErrorBox error={events.error} />
             {events.loading ? (
@@ -159,11 +164,14 @@ export default function Identity() {
   );
 }
 
-/** IdentitySummary is an identity's records established one way. */
-function IdentitySummary({ id, since, row }: { id: string; since: string; row: IdentityRow }) {
-  const of = { identity: id, establishedBy: row.establishedBy, since };
+/** IdentitySummary is the records naming one identity, exactly, established one way. */
+function IdentitySummary({ since, row }: { since: string; row: IdentityRow }) {
+  // The records behind the row: those naming its identity, exactly, established its way.
+  const of = { identity: row.identity, identityExact: 'true', establishedBy: row.establishedBy, since };
   return (
     <dl className="grid grid-cols-1 gap-x-6 gap-y-1 text-sm sm:grid-cols-[max-content_1fr]">
+      <dt className="text-ink-500">Identity</dt>
+      <dd className="font-mono text-xs">{row.identity}</dd>
       <dt className="text-ink-500">Established by</dt>
       <dd>
         {row.establishedBy}: <span className="text-ink-500">{establishedByNote[row.establishedBy]}</span>

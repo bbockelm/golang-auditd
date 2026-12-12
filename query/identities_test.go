@@ -25,6 +25,13 @@ func (f *qfix) actors() {
 	// Only an application named this refused command's identity: failed-auth by user, which
 	// counts identities authentication established, has it under no identity.
 	f.add(at(6, 5), map[string]string{audit.AttrType: KindAuthz, audit.AttrOutcome: "denied", audit.AttrActor: "mallory"})
+	// Names that differ only in case are rows of their own, both ways.
+	f.add(at(7, 1), map[string]string{audit.AttrType: "app.api.submit", audit.AttrActor: "Carol"})
+	f.add(at(7, 2), map[string]string{audit.AttrType: "app.api.submit", audit.AttrActor: "carol"})
+	f.add(at(7, 3), map[string]string{audit.AttrType: "app.api.submit", audit.AttrActor: "carol"})
+	f.add(at(7, 4), map[string]string{audit.AttrType: KindAuth, audit.AttrUser: "Dave@pool"})
+	f.add(at(7, 5), map[string]string{audit.AttrType: KindAuth, audit.AttrUser: "dave@pool"})
+	f.add(at(7, 6), map[string]string{audit.AttrType: KindAuth, audit.AttrUser: "dave@pool"})
 }
 
 func identityRows(t *testing.T, q *Querier, req IdentitiesRequest) map[string]summary.IdentityRow {
@@ -81,7 +88,8 @@ func TestIdentitiesIncludeActors(t *testing.T) {
 	for _, mode := range []string{ModeRaw, ModeSummary} {
 		rows := identityRows(t, q, IdentitiesRequest{Window: w(mode)})
 		want := []string{"alice@pool|authentication", "bob@pool|authentication", "carol@pool|authentication",
-			"api-svc@pool|authentication", "damorales4|actor", "bob@pool|actor", "mallory|actor"}
+			"api-svc@pool|authentication", "damorales4|actor", "bob@pool|actor", "mallory|actor", "Carol|actor", "carol|actor",
+			"Dave@pool|authentication", "dave@pool|authentication"}
 		if len(rows) != len(want) {
 			t.Errorf("%s: %d rows, want %d: %v", mode, len(rows), len(want), rows)
 		}
@@ -111,7 +119,7 @@ func TestIdentitiesIncludeActors(t *testing.T) {
 		}
 
 		// Narrowed to one name, then to one way.
-		bob := identityRows(t, q, IdentitiesRequest{Window: w(mode), Identity: "BOB@pool"})
+		bob := identityRows(t, q, IdentitiesRequest{Window: w(mode), Identity: " BOB@pool "})
 		if len(bob) != 2 {
 			t.Errorf("%s: bob@pool: %v", mode, bob)
 		}
@@ -124,10 +132,10 @@ func TestIdentitiesIncludeActors(t *testing.T) {
 		t.Errorf("an unknown establishedBy: %v", err)
 	}
 
-	// The records behind each row are its records.
+	// The records behind each row are its records, and no other row's: the name matched exactly.
 	for _, r := range raw.Rows {
-		ev, err := q.Events(ctx, EventsRequest{Window: Window{Since: qday}, Identity: r.Identity, EstablishedBy: r.EstablishedBy,
-			Page: Page{Limit: MaxRecordLimit}})
+		ev, err := q.Events(ctx, EventsRequest{Window: Window{Since: qday}, Identity: r.Identity, IdentityExact: true,
+			EstablishedBy: r.EstablishedBy, Page: Page{Limit: MaxRecordLimit}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -141,8 +149,13 @@ func TestIdentitiesIncludeActors(t *testing.T) {
 		t.Errorf("events naming bob@pool: %d %v", len(ev.Records), err)
 	}
 	if ev, err := q.Events(ctx, EventsRequest{Window: Window{Since: qday}, EstablishedBy: EstablishedByActor,
-		Page: Page{Limit: MaxRecordLimit}}); err != nil || len(ev.Records) != 4 {
+		Page: Page{Limit: MaxRecordLimit}}); err != nil || len(ev.Records) != 7 {
 		t.Errorf("events whose identity an application named: %d %v", len(ev.Records), err)
+	}
+	// A typed name ignores case.
+	if ev, err := q.Events(ctx, EventsRequest{Window: Window{Since: qday}, Identity: "CAROL", Page: Page{Limit: MaxRecordLimit}}); err != nil ||
+		len(ev.Records) != 3 {
+		t.Errorf("events naming CAROL, ignoring case: %d %v", len(ev.Records), err)
 	}
 	if _, err := q.Events(ctx, EventsRequest{EstablishedBy: "claimed"}); !IsRequestError(err) {
 		t.Errorf("events, an unknown establishedBy: %v", err)

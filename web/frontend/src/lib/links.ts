@@ -13,6 +13,8 @@ export interface EventFilters {
   source?: string;
   subsys?: string;
   identity?: string;
+  /** identityExact, 'true', matches identity case included, as an identities row names it. */
+  identityExact?: string;
   establishedBy?: string;
   peer?: string;
   actor?: string;
@@ -38,6 +40,7 @@ export function credentialsHref(f: { since?: string; identity?: string; issuer?:
   return `/credentials${queryString(f)}`;
 }
 
-export const identityHref = (id: string, since?: string) => `/identity${queryString({ id, since })}`;
+export const identityHref = (id: string, since?: string, establishedBy?: string) =>
+  `/identity${queryString({ id, since, establishedBy })}`;
 export const sessionHref = (ref: string) => `/session${queryString({ ref })}`;
 export const credentialHref = (id: string) => `/credential${queryString({ id })}`;

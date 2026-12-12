@@ -463,6 +463,7 @@ func (q *Querier) Identities(ctx context.Context, req IdentitiesRequest) (*Ident
 	if err := checkEstablishedBy(req.EstablishedBy); err != nil {
 		return nil, err
 	}
+	req.Identity = strings.TrimSpace(req.Identity)
 	b, w, err := q.plan(req.Window, store.TableIdentDaily)
 	if err != nil {
 		return nil, err

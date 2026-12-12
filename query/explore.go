@@ -26,7 +26,8 @@ const MaxRecordLimit = 1000
 // Identity keeps the records that name the identity as Identities counts them: authentication
 // established it (User, else AuthenticatedAs), else an application named it (Actor).
 // EstablishedBy ("authentication" or "actor") keeps the records whose identity was established
-// that way.
+// that way. Identity compares as ClassAd strings do, ignoring case; with IdentityExact it must
+// match exactly, as an Identities row (grouped by the exact name) counts the records.
 type EventsRequest struct {
 	Window
 	Type          string   `json:"type,omitempty"`
@@ -35,6 +36,7 @@ type EventsRequest struct {
 	Source        string   `json:"source,omitempty"`
 	Subsys        string   `json:"subsys,omitempty"`
 	Identity      string   `json:"identity,omitempty"`
+	IdentityExact bool     `json:"identityExact,omitempty"`
 	EstablishedBy string   `json:"establishedBy,omitempty"`
 	Peer          string   `json:"peer,omitempty"`
 	Actor         string   `json:"actor,omitempty"`
@@ -77,7 +79,7 @@ func eventsConstraint(req EventsRequest) []string {
 	eq(audit.AttrHost, req.Host)
 	eq(ingest.AttrSource, req.Source)
 	eq(audit.AttrSubsys, req.Subsys)
-	parts = append(parts, identityConstraint(req.Identity, req.EstablishedBy)...)
+	parts = append(parts, identityConstraint(req.Identity, req.IdentityExact, req.EstablishedBy)...)
 	if p := strings.TrimSpace(req.Peer); p != "" {
 		eq(ingest.AttrPeerHost, hostcheck.PrimaryHost(p))
 	}
@@ -92,8 +94,13 @@ func eventsConstraint(req EventsRequest) []string {
 }
 
 // identityConstraint selects the records that name identity (any, when "") established as
-// establishedBy (either, when ""), as ingest.RecordIdentity establishes it.
-func identityConstraint(identity, establishedBy string) []string {
+// establishedBy (either, when ""), as ingest.RecordIdentity establishes it. The name is compared
+// ignoring case unless exact.
+func identityConstraint(identity string, exact bool, establishedBy string) []string {
+	op := " == "
+	if exact {
+		op = " =?= "
+	}
 	identity = strings.TrimSpace(identity)
 	if identity == "" && establishedBy == "" {
 		return nil
@@ -105,7 +112,7 @@ func identityConstraint(identity, establishedBy string) []string {
 		}
 		c := ingest.IdentityConstraint(r)
 		if identity != "" {
-			c += " && " + r.Attr + " == " + store.StringLit(identity)
+			c += " && " + r.Attr + op + store.StringLit(identity)
 		}
 		alts = append(alts, "("+c+")")
 	}

@@ -14,10 +14,10 @@ export function A({ href, children, title }: { href: string; children: React.Rea
 
 const none = <span className="text-ink-400">—</span>;
 
-/** IdentityLink leads to an identity's page. */
-export function IdentityLink({ id, since }: { id?: string; since?: string }) {
+/** IdentityLink leads to an identity's page; with establishedBy, to the identity established that way. */
+export function IdentityLink({ id, since, establishedBy }: { id?: string; since?: string; establishedBy?: string }) {
   if (!id) return none;
-  return <A href={identityHref(id, since)}>{id}</A>;
+  return <A href={identityHref(id, since, establishedBy)}>{id}</A>;
 }
 
 /** SessionLink leads to a session's timeline; the SessionRef is shortened. */
