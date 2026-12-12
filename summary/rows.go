@@ -177,11 +177,16 @@ type PeerRow struct {
 	Openings []OpeningCount `classad:"Openings,omitempty" json:"openings,omitempty"`
 }
 
-// IdentityRow is one row of audit_identity_daily: one identity's records on one day. The identity
-// is the record's User, else its AuthenticatedAs.
+// IdentityRow is one row of audit_identity_daily: the records on one day that name one identity,
+// established one way. The identity is the record's Identity (User, else AuthenticatedAs), with
+// EstablishedBy "authentication"; else its Actor, with EstablishedBy "actor" (see
+// ingest.RecordIdentity).
 type IdentityRow struct {
 	Period   int64  `classad:"Period" json:"period"`
 	Identity string `classad:"Identity" json:"identity"`
+	// EstablishedBy is how the records named the identity: ingest.EstablishedByAuthentication or
+	// ingest.EstablishedByActor.
+	EstablishedBy string `classad:"EstablishedBy" json:"establishedBy"`
 	Totals
 	Counts  []Count `classad:"Counts" json:"counts"`
 	Peers   Names   `classad:"Peers" json:"peers"`
@@ -238,12 +243,16 @@ type ActorRow struct {
 }
 
 // rowKey is a summary row's key in its table: a digest of the table, the period and the row's
-// group, so a recomputed row replaces the one before it.
+// group, so a recomputed row replaces the one before it. Each part is length-prefixed: parts come
+// from records (an Actor, a Type), and no choice of them makes two groups' keys the same.
+//
+// Changing how keys are made needs no table Version: a period is written whole, and its rows under
+// keys no longer made are removed then (see writePeriod); rows are read by Period, not by key.
 func rowKey(table string, period int64, parts ...string) string {
 	h := sha256.New()
 	_, _ = fmt.Fprintf(h, "%s\x1f%d", table, period)
 	for _, p := range parts {
-		_, _ = fmt.Fprintf(h, "\x1f%s", p)
+		_, _ = fmt.Fprintf(h, "\x1f%d:%s", len(p), p)
 	}
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }

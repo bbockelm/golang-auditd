@@ -240,10 +240,13 @@ var identitySorter = sorter[summary.IdentityRow]{
 	keys: append([]sortKey[summary.IdentityRow]{
 		byTrouble(identityTotals),
 		byText("identity", func(r summary.IdentityRow) string { return r.Identity }),
+		byText("establishedBy", func(r summary.IdentityRow) string { return r.EstablishedBy }),
 		byNames("peers", func(r summary.IdentityRow) summary.Names { return r.Peers }),
 		byNames("daemons", func(r summary.IdentityRow) summary.Names { return r.Daemons }),
 	}, totalsKeys(identityTotals)...),
-	tie: func(a, b summary.IdentityRow) int { return strings.Compare(a.Identity, b.Identity) },
+	tie: func(a, b summary.IdentityRow) int {
+		return cmp.Or(strings.Compare(a.Identity, b.Identity), strings.Compare(a.EstablishedBy, b.EstablishedBy))
+	},
 }
 
 // peerSorter orders Peers: most failures and denials first by default.

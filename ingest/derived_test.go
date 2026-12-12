@@ -46,3 +46,61 @@ func TestDerive(t *testing.T) {
 		}
 	}
 }
+
+// RecordIdentity and IdentityConstraint state one rule: for every record, the one constraint
+// that selects it is the rule RecordIdentity applies, and that rule's attribute is the name.
+func TestIdentityRule(t *testing.T) {
+	cases := []struct {
+		ad         string
+		name, by   string
+		derivedNow bool // run Derive first, as ingest does
+	}{
+		{`[User = "alice@pool"; AuthenticatedAs = "x509"]`, "alice@pool", EstablishedByAuthentication, true},
+		{`[AuthenticatedAs = "bob@pool"]`, "bob@pool", EstablishedByAuthentication, true},
+		{`[AuthenticatedAs = "svc@pool"; Actor = "carol"]`, "svc@pool", EstablishedByAuthentication, true},
+		{`[Type = "app.api.submit"; Actor = "carol"]`, "carol", EstablishedByActor, true},
+		{`[Type = "app.api.submit"; Actor = ""; User = ""]`, "", "", true},
+		{`[Type = "app.api.submit"; Actor = 7]`, "", "", true},
+		{`[Identity = ""; Actor = "dave"]`, "dave", EstablishedByActor, false},
+		{`[Peer = "192.0.2.1:4000"]`, "", "", true},
+	}
+	for _, c := range cases {
+		ad, err := classad.Parse(c.ad)
+		if err != nil {
+			t.Fatalf("%s: %v", c.ad, err)
+		}
+		if c.derivedNow {
+			Derive(ad)
+		}
+		name, by := RecordIdentity(func(attr string) string {
+			v, _ := ad.EvaluateAttrString(attr)
+			return v
+		})
+		if name != c.name || by != c.by {
+			t.Errorf("%s: RecordIdentity = %q, %q; want %q, %q", c.ad, name, by, c.name, c.by)
+		}
+		var matched []string
+		for _, r := range IdentityRules() {
+			sel, err := classad.ParseExpr(IdentityConstraint(r))
+			if err != nil {
+				t.Fatalf("%s: %v", IdentityConstraint(r), err)
+			}
+			if b, err := ad.EvaluateExprWithTarget(sel, nil).BoolValue(); err == nil && b {
+				matched = append(matched, r.EstablishedBy)
+				if got, _ := ad.EvaluateAttrString(r.Attr); got != name {
+					t.Errorf("%s: rule %s names %q, RecordIdentity %q", c.ad, r.EstablishedBy, got, name)
+				}
+			}
+		}
+		want := []string{}
+		if c.by != "" {
+			want = []string{c.by}
+		}
+		if len(matched) != len(want) || (len(want) == 1 && matched[0] != want[0]) {
+			t.Errorf("%s: constraints select %v, want %v", c.ad, matched, want)
+		}
+	}
+	if _, ok := IdentityRuleFor("claimed"); ok {
+		t.Error("an unknown basis has a rule")
+	}
+}

@@ -26,7 +26,11 @@ type keyedAd struct {
 type Table struct {
 	Name   string
 	Period time.Duration
-	rows   func(ctx context.Context, db AggDB, w Window) ([]keyedAd, error)
+	// Version numbers the definition of the table's rows: raise it when a change to rows would
+	// make the rows already stored wrong, and the rollup recomputes every period the archive
+	// still holds (see Rollup).
+	Version int
+	rows    func(ctx context.Context, db AggDB, w Window) ([]keyedAd, error)
 }
 
 // render keys and renders rows of one period.
@@ -62,13 +66,14 @@ func Tables() []Table {
 			return render(store.TablePeerDaily, w.From.Unix(), rows, func(r *PeerRow, p int64) { r.Period = p },
 				func(r PeerRow) []string { return []string{r.PeerHost} })
 		}},
-		{Name: store.TableIdentDaily, Period: DayPeriod, rows: func(ctx context.Context, db AggDB, w Window) ([]keyedAd, error) {
+		// Version 1: rows for identities applications named (Actor), and EstablishedBy.
+		{Name: store.TableIdentDaily, Period: DayPeriod, Version: 1, rows: func(ctx context.Context, db AggDB, w Window) ([]keyedAd, error) {
 			rows, err := Identities(ctx, db, w)
 			if err != nil {
 				return nil, err
 			}
 			return render(store.TableIdentDaily, w.From.Unix(), rows, func(r *IdentityRow, p int64) { r.Period = p },
-				func(r IdentityRow) []string { return []string{r.Identity} })
+				identityParts)
 		}},
 		{Name: store.TableCredDaily, Period: DayPeriod, rows: func(ctx context.Context, db AggDB, w Window) ([]keyedAd, error) {
 			rows, err := Credentials(ctx, db, w, "")
@@ -96,6 +101,9 @@ func Tables() []Table {
 		}},
 	}
 }
+
+// identityParts are an identity row's group values.
+func identityParts(r IdentityRow) []string { return []string{r.Identity, r.EstablishedBy} }
 
 // TableNamed returns the summary table with this name.
 func TableNamed(name string) (Table, bool) {

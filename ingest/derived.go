@@ -177,6 +177,72 @@ func Derive(ad *classad.ClassAd) {
 	set(AttrDroppedKinds, kinds)
 }
 
+// How the identity a record names was established (EstablishedBy).
+const (
+	// EstablishedByAuthentication: the record's Identity (User, else AuthenticatedAs), which
+	// authentication established.
+	EstablishedByAuthentication = "authentication"
+	// EstablishedByActor: the record's Actor, which an application named on an event with no
+	// authenticated identity.
+	EstablishedByActor = "actor"
+)
+
+// IdentityRule is one way a record names an identity: the record's Attr, established as
+// EstablishedBy.
+type IdentityRule struct {
+	EstablishedBy string
+	Attr          string
+}
+
+// identityRules are tried in order; a record names the identity of the first whose attribute it
+// carries as a non-empty string.
+var identityRules = []IdentityRule{
+	{EstablishedByAuthentication, AttrIdentity},
+	{EstablishedByActor, audit.AttrActor},
+}
+
+// IdentityRules are the ways a record names an identity, in the order they are tried.
+func IdentityRules() []IdentityRule { return slices.Clone(identityRules) }
+
+// IdentityRuleFor is the rule establishing identities as establishedBy.
+func IdentityRuleFor(establishedBy string) (IdentityRule, bool) {
+	for _, r := range identityRules {
+		if r.EstablishedBy == establishedBy {
+			return r, true
+		}
+	}
+	return IdentityRule{}, false
+}
+
+// RecordIdentity is the identity a record names, and how it was established: its Identity when
+// it has one, else its Actor. get reads a string attribute ("" when absent or not a string). name
+// is "" when the record names none.
+func RecordIdentity(get func(attr string) string) (name, establishedBy string) {
+	for _, r := range identityRules {
+		if v := get(r.Attr); v != "" {
+			return v, r.EstablishedBy
+		}
+	}
+	return "", ""
+}
+
+// IdentityConstraint is the ClassAd constraint selecting the records whose identity
+// RecordIdentity establishes as r.EstablishedBy: those whose r.Attr is a non-empty string and
+// whose attributes of the rules before r are not. Such a record names the identity in r.Attr.
+func IdentityConstraint(r IdentityRule) string {
+	var parts []string
+	for _, o := range identityRules {
+		if o == r {
+			return strings.Join(append(parts, nonEmpty(o.Attr)), " && ")
+		}
+		parts = append(parts, "!"+nonEmpty(o.Attr))
+	}
+	return "false"
+}
+
+// nonEmpty is true for a record whose attr is a non-empty string.
+func nonEmpty(attr string) string { return "(isString(" + attr + ") && " + attr + ` != "")` }
+
 // hostOf is the host of an address as a record carries it: a sinful string, host:port, or a bare
 // host.
 func hostOf(addr string) string {

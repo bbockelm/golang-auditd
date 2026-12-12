@@ -2,8 +2,10 @@ package summary
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -221,13 +223,22 @@ func TestRollup(t *testing.T) {
 	}
 
 	ids := MergeIdentities(rowsOf[IdentityRow](f, store.TableIdentDaily))
-	for _, id := range ids {
-		if id.Identity == "alice@pool" {
-			if id.Records != 3 || !slices.Equal(id.Peers.List, []string{"192.0.2.2", "198.51.100.9"}) ||
+	var admin *IdentityRow
+	for i, id := range ids {
+		switch id.Identity {
+		case "alice@pool":
+			if id.Records != 3 || id.EstablishedBy != ingest.EstablishedByAuthentication ||
+				!slices.Equal(id.Peers.List, []string{"192.0.2.2", "198.51.100.9"}) ||
 				!slices.Equal(id.Daemons.List, []string{"COLLECTOR/cm", "SCHEDD/ap1"}) {
 				t.Errorf("alice: %+v", id)
 			}
+		case "admin@pool":
+			admin = &ids[i]
 		}
+	}
+	// The app events name only an actor.
+	if admin == nil || admin.EstablishedBy != ingest.EstablishedByActor || admin.Records != 2 || admin.Denials != 1 {
+		t.Errorf("admin@pool, the actor of the app events: %+v", admin)
 	}
 
 	creds := rowsOf[CredentialRow](f, store.TableCredDaily)
@@ -420,6 +431,15 @@ func TestRawEqualsSummary(t *testing.T) {
 	if !reflect.DeepEqual(raw, stored) {
 		t.Errorf("raw %+v\nsummary %+v", raw, stored)
 	}
+	rawI, err := Identities(ctx, f.c, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := MergeIdentities(rowsOf[IdentityRow](f, store.TableIdentDaily))
+	slices.SortFunc(ids, func(a, b IdentityRow) int { return cmpStr(identityKey(a), identityKey(b)) })
+	if !reflect.DeepEqual(rawI, ids) {
+		t.Errorf("identities raw %+v\nsummary %+v", rawI, ids)
+	}
 	rawS, err := Sessions(ctx, f.c, w, "")
 	if err != nil {
 		t.Fatal(err)
@@ -428,6 +448,169 @@ func TestRawEqualsSummary(t *testing.T) {
 	slices.SortFunc(s, func(a, b SessionRow) int { return cmpStr(a.SessionRef, b.SessionRef) })
 	if len(rawS) != 2 || !reflect.DeepEqual(rawS, s) {
 		t.Errorf("sessions raw %+v\nsummary %+v", rawS, s)
+	}
+}
+
+// periodTexts are a table's rows of one period, normalized and sorted.
+func periodTexts(f *fixture, table string, period int64) []string {
+	f.t.Helper()
+	texts, err := f.c.QueryTable(context.Background(), table, fmt.Sprintf("Period == %d", period), 0)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	out := make([]string, 0, len(texts))
+	for _, text := range texts {
+		ad, err := store.ParseAd(text)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		out = append(out, ad.String())
+	}
+	slices.Sort(out)
+	return out
+}
+
+// An auditd upgraded to a table's new Version recomputes the rows it already stored, a budget's
+// worth of periods per run: audit_identity_daily rows written before identities applications
+// named had rows (no actor rows, no EstablishedBy) are replaced by the rows a fresh rollup
+// computes. The oldest period the archive holds keeps its rows: records before it may have been
+// evicted, so its rows may count more than the archive still holds.
+func TestRollupRedefined(t *testing.T) {
+	f := newFixture(t)
+	f.add(standard()...)
+	evicting := day0.Add(-time.Hour) // the oldest period: the day before day0
+	f.add(ev{at: evicting, attrs: map[string]string{audit.AttrType: "authz.denied", audit.AttrOutcome: "denied",
+		audit.AttrUser: "eve@pool", audit.AttrPeer: "192.0.2.9:1"}})
+	f.clock = at(30 * time.Hour)
+	r := f.rollup(Config{})
+	f.once(r)
+	want := tableTexts(f)
+	ctx := context.Background()
+	oldest := PeriodOf(evicting, DayPeriod).Unix()
+
+	// As the earlier auditd left them: per day, the authenticated identities' rows without
+	// EstablishedBy, keyed by name, and no table version in the state. On the oldest day eve@pool
+	// has more records than the archive still holds.
+	byPeriod := map[int64][]keyedAd{}
+	for _, row := range rowsOf[IdentityRow](f, store.TableIdentDaily) {
+		if row.EstablishedBy != ingest.EstablishedByAuthentication {
+			continue
+		}
+		if row.Identity == "eve@pool" {
+			row.Records, row.Denials = 7, 7
+		}
+		ad, err := toAd(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ad.Delete("EstablishedBy")
+		byPeriod[row.Period] = append(byPeriod[row.Period], keyedAd{key: rowKey(store.TableIdentDaily, row.Period, row.Identity), ad: ad})
+	}
+	periods := []int64{oldest, day0.Unix(), day0.Add(24 * time.Hour).Unix()}
+	for _, p := range periods {
+		if err := r.writePeriod(ctx, store.TableIdentDaily, p, byPeriod[p]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, states, err := r.loadState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	states[store.TableIdentDaily].version = 0
+	if err := r.writeStates(ctx, states, f.clock, nil); err != nil {
+		t.Fatal(err)
+	}
+	old := tableTexts(f)
+	if reflect.DeepEqual(old[store.TableIdentDaily], want[store.TableIdentDaily]) {
+		t.Fatal("the earlier rows are the current ones")
+	}
+	keep := periodTexts(f, store.TableIdentDaily, oldest)
+	// Read as they are, the earlier rows are identities authentication established.
+	for _, row := range MergeIdentities(rowsOf[IdentityRow](f, store.TableIdentDaily)) {
+		if row.EstablishedBy != ingest.EstablishedByAuthentication {
+			t.Errorf("an earlier row read as %+v", row)
+		}
+	}
+
+	// No new records: only the redefined table is recomputed, one period per run, and not its
+	// oldest period.
+	f.clock = f.clock.Add(time.Hour)
+	small := f.rollup(Config{Budget: 1})
+	if rep := f.once(small); rep.Recomputed != 1 || rep.Pending != 1 || rep.Skipped != 1 {
+		t.Errorf("first run after the upgrade: %+v", rep)
+	}
+	if rep := f.once(small); rep.Recomputed != 1 || rep.Pending != 0 {
+		t.Errorf("second run after the upgrade: %+v", rep)
+	}
+	got := tableTexts(f)
+	for table := range want {
+		if table != store.TableIdentDaily && !reflect.DeepEqual(got[table], want[table]) {
+			t.Errorf("%s changed", table)
+		}
+	}
+	for _, p := range periods[1:] {
+		fresh := periodTexts(f, store.TableIdentDaily, p)
+		var wantP []string
+		for _, text := range want[store.TableIdentDaily] {
+			if strings.Contains(text, fmt.Sprintf("Period = %d;", p)) {
+				wantP = append(wantP, text)
+			}
+		}
+		if !reflect.DeepEqual(fresh, wantP) || len(fresh) == 0 {
+			t.Errorf("period %d after the upgrade:\n got %v\nwant %v", p, fresh, wantP)
+		}
+	}
+	if kept := periodTexts(f, store.TableIdentDaily, oldest); !reflect.DeepEqual(kept, keep) {
+		t.Errorf("the oldest period was recomputed:\n got %v\nwant %v", kept, keep)
+	}
+	if rep := f.once(small); rep.Recomputed != 0 {
+		t.Errorf("a run after the recompute recomputed %d periods", rep.Recomputed)
+	}
+	_, states, err = r.loadState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := states[store.TableIdentDaily].version; v != 1 {
+		t.Errorf("state version %d", v)
+	}
+}
+
+// A state that records a table version above the running auditd's, as a later auditd left it, is
+// written back as the running one's own, so the later auditd recomputes when it runs again.
+func TestRollupVersionClamped(t *testing.T) {
+	f := newFixture(t)
+	f.add(standard()...)
+	f.clock = at(30 * time.Hour)
+	r := f.rollup(Config{})
+	f.once(r)
+	ctx := context.Background()
+	texts, err := f.c.QueryTable(ctx, store.TableRollupState, fmt.Sprintf("%s == %q", AttrTable, store.TableIdentDaily), 0)
+	if err != nil || len(texts) != 1 {
+		t.Fatalf("state rows %v %v", texts, err)
+	}
+	ad, err := store.ParseAd(texts[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ad.InsertAttr(AttrVersion, int64(5))
+	tx, err := f.c.BeginTable(ctx, store.TableRollupState)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.NewClassAd(ctx, store.TableIdentDaily, ad.MarshalOld()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.clock = f.clock.Add(time.Hour)
+	f.once(r)
+	_, states, err := r.loadState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := states[store.TableIdentDaily].version; v != 1 {
+		t.Errorf("state version %d, want the running auditd's 1", v)
 	}
 }
 
@@ -483,5 +666,61 @@ func TestRowRoundTrip(t *testing.T) {
 	}
 	if !reflect.DeepEqual(rows[0], in) {
 		t.Errorf("round trip:\n got %+v\nwant %+v", rows[0], in)
+	}
+}
+
+// Rows whose group values differ, however they are spelled, have keys of their own: an identity
+// "n\x1factor" that authentication established and the actor "n" are two rows.
+func TestRowKeysDistinct(t *testing.T) {
+	f := newFixture(t)
+	f.add(ev{at: at(time.Hour), attrs: map[string]string{audit.AttrType: "auth.attempt", audit.AttrUser: "n\x1factor"}},
+		ev{at: at(2 * time.Hour), attrs: map[string]string{audit.AttrType: "app.api.submit", audit.AttrActor: "n"}})
+	f.clock = at(30 * time.Hour)
+	f.once(f.rollup(Config{}))
+	rows := rowsOf[IdentityRow](f, store.TableIdentDaily)
+	if len(rows) != 2 {
+		t.Errorf("identity rows %+v", rows)
+	}
+	if a, b := rowKey("t", 1, "a\x1fb", "c"), rowKey("t", 1, "a", "b\x1fc"); a == b {
+		t.Error("two groups share a key")
+	}
+}
+
+// Rows stored under keys rowKey no longer makes are replaced when their period is recomputed, not
+// kept beside the new ones.
+func TestRollupReplacesOtherKeys(t *testing.T) {
+	f := newFixture(t)
+	f.add(standard()...)
+	f.clock = at(30 * time.Hour)
+	r := f.rollup(Config{})
+	f.once(r)
+	want := tableTexts(f)
+	ctx := context.Background()
+	for _, table := range store.SummaryTables() {
+		byPeriod := map[int64][]keyedAd{}
+		texts, err := f.c.QueryTable(ctx, table, "true", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, text := range texts {
+			ad, err := store.ParseAd(text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, _ := ad.EvaluateAttrInt("Period")
+			byPeriod[p] = append(byPeriod[p], keyedAd{key: fmt.Sprintf("earlier-%d", i), ad: ad})
+		}
+		for p, rows := range byPeriod {
+			if err := r.writePeriod(ctx, table, p, rows); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := f.c.DeleteWhereTable(ctx, store.TableRollupState, "true"); err != nil {
+		t.Fatal(err)
+	}
+	f.once(f.rollup(Config{}))
+	if got := tableTexts(f); !reflect.DeepEqual(got, want) {
+		t.Errorf("after recomputing:\n got %v\nwant %v", got, want)
 	}
 }

@@ -271,8 +271,9 @@ func TestSortedListings(t *testing.T) {
 	if err != nil || len(creds.Credentials) != 2 || creds.Credentials[0].CredKey != "jti:tok-1" {
 		t.Errorf("credentials by credKey descending: %+v %v", creds, err)
 	}
-	for order, want := range map[string][]string{OrderAsc: {"alice@pool", "bob@pool", "carol@pool"},
-		OrderDesc: {"carol@pool", "bob@pool", "alice@pool"}} {
+	// api is the actor an application named.
+	for order, want := range map[string][]string{OrderAsc: {"alice@pool", "api", "bob@pool", "carol@pool"},
+		OrderDesc: {"carol@pool", "bob@pool", "api", "alice@pool"}} {
 		ids, err := q.Identities(ctx, IdentitiesRequest{Window: Window{Since: qday}, SortBy: SortBy{Sort: "identity", Order: order}})
 		var got []string
 		for _, r := range ids.Rows {

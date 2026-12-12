@@ -185,8 +185,12 @@ export interface PeersResult extends PageInfo {
   rows: PeerRow[] | null;
 }
 
+/** EstablishedBy is how a record named its identity: authentication, or an application's actor. */
+export type EstablishedBy = 'authentication' | 'actor';
+
 export interface IdentityRow extends Totals {
   identity: string;
+  establishedBy: EstablishedBy;
   counts: Count[] | null;
   peers: Names;
   daemons: Names;

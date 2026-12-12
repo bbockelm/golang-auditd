@@ -30,6 +30,17 @@ describe('RecordTable', () => {
     expect(href('jti:tok-1')).toBe('/credential?id=jti%3Atok-1');
   });
 
+  it('links the actor of a record with no authenticated identity as its identity', () => {
+    const app = { ...record, Seq: 43, Type: 'app.api.submit', Identity: undefined, Actor: 'carol' };
+    const both = { ...record, Seq: 44, Type: 'app.api.submit', Actor: 'dave' };
+    render(<RecordTable records={[app, both]} caption="Records" whole />);
+    const href = (name: string) => screen.getByRole('link', { name }).getAttribute('href');
+    expect(href('carol')).toBe('/identity?id=carol&establishedBy=actor');
+    // An authenticated identity is the record's; its actor is only its actor.
+    expect(href('alice@pool')).toBe('/identity?id=alice%40pool');
+    expect(href('dave')).toBe('/events?actor=dave');
+  });
+
   it('opens a row to the whole record', () => {
     render(<RecordTable records={[record]} caption="Records" whole />);
     expect(screen.queryByLabelText('The whole record')).toBeNull();

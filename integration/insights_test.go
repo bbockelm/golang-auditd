@@ -105,6 +105,28 @@ func TestInsightsAgainstHTCondorDB(t *testing.T) {
 	if len(raw.Rows) != 3 || !reflect.DeepEqual(raw.Rows, sum.Rows) {
 		t.Errorf("actors raw %+v\nsummary %+v", raw.Rows, sum.Rows)
 	}
+	// The app events name only their actors: identities applications named.
+	rawIDs, err := q.Identities(ctx, query.IdentitiesRequest{Window: query.Window{Since: since, Mode: query.ModeRaw}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sumIDs, err := q.Identities(ctx, query.IdentitiesRequest{Window: query.Window{Since: since, Mode: query.ModeSummary}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(rawIDs.Rows, sumIDs.Rows) {
+		t.Errorf("identities raw %+v\nsummary %+v", rawIDs.Rows, sumIDs.Rows)
+	}
+	actorRecords := map[string]int64{}
+	for _, r := range rawIDs.Rows {
+		if r.EstablishedBy == query.EstablishedByActor {
+			actorRecords[r.Identity] = r.Records
+		}
+	}
+	// js.Record's app events are alice@pool's.
+	if !reflect.DeepEqual(actorRecords, map[string]int64{"admin@pool": 2, "lead@pool": 1, "alice@pool": 5}) {
+		t.Errorf("identities applications named: %v", actorRecords)
+	}
 	peers, err := q.Peers(ctx, query.PeersRequest{Window: query.Window{Since: since, Mode: query.ModeSummary}, Peer: "192.0.2.40"})
 	if err != nil || len(peers.Rows) != 1 || peers.Rows[0].Records != 3 || peers.Rows[0].Denials != 1 {
 		t.Errorf("peers %+v %v", peers, err)

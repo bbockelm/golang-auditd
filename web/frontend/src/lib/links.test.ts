@@ -8,6 +8,9 @@ describe('links', () => {
       '/events?peer=ap1.example.org&since=7d&outcome=failure%2Cdenied',
     );
     expect(eventsHref({})).toBe('/events');
+    expect(eventsHref({ identity: 'carol', establishedBy: 'actor', since: '7d' })).toBe(
+      '/events?identity=carol&establishedBy=actor&since=7d',
+    );
     expect(sessionsHref({ identity: 'alice@pool' })).toBe('/sessions?identity=alice%40pool');
     expect(identityHref('alice@pool', '24h')).toBe('/identity?id=alice%40pool&since=24h');
     expect(sessionHref('a+b/c')).toBe('/session?ref=a%2Bb%2Fc');

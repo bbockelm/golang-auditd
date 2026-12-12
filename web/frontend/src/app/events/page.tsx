@@ -21,6 +21,8 @@ const defaults = {
   source: '',
   subsys: '',
   identity: '',
+  identityExact: '',
+  establishedBy: '',
   peer: '',
   actor: '',
   onBehalfOf: '',
@@ -38,6 +40,7 @@ const fields: { name: Key; label: string; placeholder?: string; wide?: boolean }
   { name: 'type', label: 'Type starts with', placeholder: 'auth.  app.  session.' },
   { name: 'outcome', label: 'Outcome', placeholder: 'failure, denied' },
   { name: 'identity', label: 'Identity', placeholder: 'alice@example.org' },
+  { name: 'establishedBy', label: 'Identity established by', placeholder: 'authentication  actor' },
   { name: 'peer', label: 'Peer host', placeholder: 'ap1.example.org' },
   { name: 'host', label: 'Daemon host' },
   { name: 'source', label: 'Source', placeholder: 'SCHEDD/ap1.example.org' },
@@ -73,6 +76,8 @@ export default function Events() {
         onSubmit={(f) => {
           const next: Partial<Record<Key, string>> = { since: filters.since, until: filters.until };
           for (const fl of fields) next[fl.name] = String(f.get(fl.name) ?? '');
+          // An exact match, as an identities row asks for, holds while its identity is kept.
+          next.identityExact = next.identity === filters.identity ? filters.identityExact : '';
           set(next);
         }}
       >
