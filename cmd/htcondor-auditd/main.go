@@ -30,8 +30,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/bbockelm/golang-auditd/asndata"
 	"github.com/bbockelm/golang-auditd/collect"
 	"github.com/bbockelm/golang-auditd/dbconn"
+	"github.com/bbockelm/golang-auditd/ingest"
 	"github.com/bbockelm/golang-auditd/internal/hostcheck"
 	"github.com/bbockelm/golang-auditd/inventory"
 	"github.com/bbockelm/golang-auditd/store"
@@ -89,7 +91,18 @@ func run() error {
 	defer cancel()
 
 	metrics := collect.NewMetrics()
+	// The network attributes' data outlives a collector restart: it is loaded once, and kept
+	// current by its own downloads.
+	enricher := &ingest.ASNEnricher{}
+	asnSvc := asndata.New(enricher, asndata.Options{Logger: log})
+	asnDone := make(chan struct{})
+	go func() {
+		defer close(asnDone)
+		asnSvc.Run(ctx)
+	}()
+	defer func() { cancel(); <-asnDone }()
 	mgr := newManager(ctx, metrics, log)
+	mgr.asn, mgr.enricher = asnSvc, enricher
 	if err := mgr.apply(cfg); err != nil {
 		return err
 	}
@@ -143,6 +156,10 @@ type manager struct {
 	parent  context.Context
 	metrics *collect.Metrics
 	log     *slog.Logger
+	// asn keeps the data enricher adds the network attributes from; nil in tests that do not
+	// need it.
+	asn      *asndata.Service
+	enricher *ingest.ASNEnricher
 	// cfg is the latest applied configuration; connections take their security settings from it.
 	cfg atomic.Pointer[config.Config]
 
@@ -167,6 +184,24 @@ func (m *manager) apply(cfg *config.Config) error {
 		m.log.Error("unparseable setting; using the default", "setting", k)
 	}
 	m.cfg.Store(cfg)
+	if m.asn != nil {
+		as, abad, note := resolveASN(cfg)
+		for _, k := range abad {
+			m.log.Error("unusable ASN data setting", "setting", k)
+		}
+		if note != "" {
+			m.log.Warn(note)
+		}
+		if as.Download.Active() {
+			if entry, exposed := asndata.PreenExposed(cfg.Get, as.Download.Dir); exposed {
+				// A packaged configuration names it, but an upgrade keeps an administrator's
+				// edited copy as it was.
+				m.log.Warn("condor_preen will remove the ASN download directory from SPOOL; add it to VALID_SPOOL_FILES",
+					"path", as.Download.Dir, "config", "VALID_SPOOL_FILES = $(VALID_SPOOL_FILES) "+entry)
+			}
+		}
+		m.asn.Configure(as)
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -208,6 +243,7 @@ func (m *manager) apply(cfg *config.Config) error {
 		StatusInterval:   s.statusInterval,
 		Metrics:          m.metrics,
 		Logger:           m.log,
+		ASN:              m.enricher,
 	})
 	if err != nil {
 		return err

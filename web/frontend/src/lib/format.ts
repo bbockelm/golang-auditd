@@ -57,3 +57,30 @@ export function recordTime(r: Record<string, unknown>): Date | undefined {
   const t = r.Time;
   return typeof t === 'number' ? fromNanos(t) : undefined;
 }
+
+/** decodeNames splits a record's PeerASOrgs or PeerASCountries: names separated by ';', with '%'
+ * written '%25' and ';' '%3B'. */
+export function decodeNames(s: string): string[] {
+  if (!s) return [];
+  return s.split(';').map((p) => p.replace(/%3B|%25/gi, (m) => (m === '%25' ? '%' : ';')));
+}
+
+/** networkLabel writes a peer's network, each AS number with its organization and country:
+ * "AS64497 Other GmbH (DE), AS64498 Quux; Ltd (FR)"; "" without AS numbers. */
+export function networkLabel(asns: string | undefined, orgs?: unknown, countries?: unknown): string {
+  // orgs and countries: lists (a summary's), or a record's attributes as stored (decodeNames).
+  if (!asns) return '';
+  const list = (v: unknown): string[] =>
+    Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? x : '')) : typeof v === 'string' ? decodeNames(v) : [];
+  const o = list(orgs);
+  const c = list(countries);
+  return asns
+    .split(',')
+    .map((n, i) => {
+      let s = `AS${n}`;
+      if (o[i]) s += ` ${o[i]}`;
+      if (c[i]) s += ` (${c[i]})`;
+      return s;
+    })
+    .join(', ');
+}

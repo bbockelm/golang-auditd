@@ -69,6 +69,7 @@ func MergePeers(rows []PeerRow) []PeerRow {
 		a.Counts = mergeCounts(a.Counts, b.Counts)
 		a.Identities.Add(b.Identities)
 		a.Openings = mergeOpenings(a.Openings, b.Openings)
+		a.Newer(b.Network)
 	})
 	for i := range out {
 		out[i].Period = 0

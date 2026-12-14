@@ -157,12 +157,33 @@ export interface CredentialsResult extends PageInfo {
   credentials: CredentialRow[] | null;
 }
 
-export interface PeerRow extends Totals {
+/** Network is a peer's origin AS numbers (ascending, comma separated) and their holder, as auditd
+ * recorded them when it stored the records. */
+export interface Network {
+  asns?: string;
+  /** asOrgs and asCountries hold each AS number's organization and its country, in the order of
+   * asns ('' where not known). */
+  asOrgs?: string[] | null;
+  asCountries?: string[] | null;
+}
+
+export interface PeerRow extends Totals, Network {
   peerHost: string;
   rateLimited?: number;
   counts: Count[] | null;
   identities: Names;
   openings?: OpeningCount[] | null;
+}
+
+export interface NetworkRow extends Totals, Network {
+  rateLimited?: number;
+  peers: Names;
+  peerCount: number;
+}
+
+export interface NetworksResult extends PageInfo {
+  basis: Basis;
+  networks: NetworkRow[] | null;
 }
 
 export interface PeerOpenings {

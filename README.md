@@ -177,10 +177,17 @@ Standalone, it reads `CONDOR_CONFIG` and listens for commands on `-listen` (defa
 | `AUDITD_INVENTORY_INTERVAL` | `15m` | Time between collector snapshots. |
 | `AUDITD_INVENTORY_CONSTRAINT` | | ANDed with the inventory's own constraint (below). `false` turns the inventory off. Needs `COLLECTOR_HOST`. |
 | `AUDITD_INVENTORY_MAX_AGE` | `AUDITD_SUMMARY_MAX_AGE` | Retention of `inventory_changes`, by `Time`. Applied when auditd creates the archive. |
+| `AUDITD_ASN_DOWNLOAD` | `true`, or `false` with `AUDITD_ASN_FILES` set | Download the RouteViews prefix-to-AS files (IPv4 and IPv6) from CAIDA and keep them current. See Networks. |
+| `AUDITD_ASN_ORG_DOWNLOAD` | `AUDITD_ASN_DOWNLOAD`, or `false` with `AUDITD_ASN_ORG_FILE` set | Download CAIDA's AS Organizations file and keep it current. |
+| `AUDITD_ASN_DIR` | `$(SPOOL)/htcondor-auditd-asn` | Where the downloads are kept, with the previous good copy of each and a state file. Must be an absolute path. With it unset and no absolute `SPOOL`, nothing is downloaded, and the log says so. |
+| `AUDITD_ASN_URL_V4`, `AUDITD_ASN_URL_V6`, `AUDITD_ASN_ORG_URL` | CAIDA's | Mirrors of the dataset directories: `https://publicdata.caida.org/datasets/routing/routeviews-prefix2as`, `.../routeviews6-prefix2as` and `https://publicdata.caida.org/datasets/as-organizations`. A value that is not an http or https URL stops the downloads rather than falling back to CAIDA; what was downloaded before is still loaded. |
+| `AUDITD_ASN_INTERVAL`, `AUDITD_ASN_ORG_INTERVAL` | `1d`, `1w` | How often each is checked for a newer file; at least `1h`. |
+| `AUDITD_ASN_FILES` | | Prefix-to-AS files of your own (RouteViews `pfx2as` format, gzip-compressed or not), loaded with the downloaded ones. |
+| `AUDITD_ASN_ORG_FILE` | | An AS Organizations file of your own (CAIDA `as-org2info` format), used instead of a downloaded one. |
 
-Intervals and ages take seconds or a unit: `90`, `5m`, `2h`, `400d`, `1w`. Sizes take bytes or a unit: `10G`, `512M`. A value that does not parse is logged and the default is used. After the archive exists, change its retention on the HTCondorDB (`.retention audit ...`).
+Intervals and ages take seconds or a unit: `90`, `5m`, `2h`, `400d`, `1w`. Sizes take bytes or a unit: `10G`, `512M`. Booleans take `true` or `false`, `yes` or `no`, `t` or `f`, `1` or `0`, in any case. A value that does not parse is logged and the default is used. After the archive exists, change its retention on the HTCondorDB (`.retention audit ...`).
 
-A reconfigure (`condor_reconfig`, SIGHUP) that changes any of these restarts collection; every source resumes from its cursor.
+A reconfigure (`condor_reconfig`, SIGHUP) that changes any of these restarts collection; every source resumes from its cursor. The `AUDITD_ASN_*` settings are applied without a restart of collection: the files are loaded again, and the downloads restart if their settings changed.
 
 auditd is a daemon built on golang-htcondor's `daemon` package, so the usual per-daemon settings apply: `AUDITD_LOG`, `MAX_AUDITD_LOG`, `AUDITD_DEBUG`, `ALLOW_*`, `SEC_*`. It keeps an audit journal of its own (`AUDITD_AUDIT_LOG`) and serves it over `AUDIT_READ`; list auditd as a static source to collect it.
 
@@ -298,6 +305,8 @@ AUDITD_SOURCE_AP9BRIDGE_DAEMON_NAME = ap9.example.org
 | `CredIssuer`, `CredSubject`, `CredKeyId`, `CredJti`, `CredCertSHA256`, `CredCertSubject`, `CredCertIssuer` | Copies of the nested `Credential` ad's attributes. |
 | `OpeningProtocol` | On a `handshake.failed` record with an `Opening` (the first bytes, at most eight, of a client that did not send a CEDAR command, in hex): the protocol those bytes begin, below. |
 | `DroppedKinds` | On an `audit.dropped` record with `Reason` `rate_limited`: the `<Type>/<Reason>` of each entry of `Dropped`, sorted, comma separated. |
+| `PeerASNs`, `PeerASOrgs`, `PeerASCountries`, and the same for `SessionPeer` and `Subject` | The network of the address, as the data loaded when the row was stored had it: see Networks. |
+| `ASNPrefixData`, `ASNOrgData` | The data files those came from. |
 
 The derived attributes are flat strings, so the HTCondorDB indexes, groups and searches them. Rows stored by an earlier auditd lack them; the summaries count those rows under no peer, identity or credential, and read the `Dropped` list of an `audit.dropped` record without `DroppedKinds` row by row.
 
@@ -332,7 +341,7 @@ A record is identified by (`Source`, `StreamId`, `Seq`). auditd adds rows of its
 - identity: `Address`, `Host`, `Subsys`, `DaemonName`, `Static`;
 - status: `State` (`connecting`, `catching_up`, `following`, `error`, `duplicate`, `absent`), `DuplicateOf`, `Connected`, `LagRecords`, `LastError`, `LastErrorTime`, `LastConnected`, `UpdateTime`;
 - the cursor: `StreamId`, `AppliedSeq`, `LastLineHash` (the next record's expected `PrevHash`), `RotationSeq`, `RotationExpectStart`, `FileFirstSeq`, `FileHashState` (the open file's hash so far), `HeadSeq`, `OldestSeq`, `LastRecordTime`;
-- counts: `Records`, `Gaps`, `GapRecords`, `ChainBreaks`, `StreamChanges`; and the events the source counted in its `audit.dropped` records without recording them: `RateLimited` (kept out by its rate limit), `QueueDropped` (dropped by its full queue) and `WriteLost` (lost to failed writes).
+- counts: `Records`, `Gaps`, `GapRecords`, `ChainBreaks`, `StreamChanges`; and the events the source counted in its `audit.dropped` records without recording them: `RateLimited` (kept out by its rate limit), `QueueDropped` (dropped by its full queue) and `WriteLost` (lost to failed writes); and `ForgedNetworkAttrs`, the network attributes (see Networks) the source's records carried themselves, which auditd removed and logged.
 
 ### Delivery
 
@@ -388,6 +397,62 @@ Every `AUDITD_STATUS_INTERVAL`, and at shutdown, the log gets a line such as:
 status: 12 sources, 11 following, 1 error; 48211 records, 0 chain breaks, 0 gaps; lag 3 records (most: SCHEDD/ap9.example.org, 3)
 ```
 
+## Networks
+
+As auditd stores a record, it adds the network of each address the record holds: the autonomous systems (ASes) that originate the address in the RouteViews prefix-to-AS data, and the organization that holds each, with its country, in CAIDA's AS Organizations data. The addresses are:
+
+- `Peer`: the other end of a connection; on an application event, the client's address;
+- `SessionPeer`: the address a security session was created with;
+- `Subject` on CCB lockout and trust records (`app.ccb.lockout.*`, `app.ccb.trust.*`) only, when it is an IP address or a CIDR prefix: the source a lockout is against, or a block of addresses. A prefix gets every AS that originates any part of it; one wider than a /16 (IPv4) or a /32 (IPv6) gets none, rather than a large part of the Internet's ASes in one row.
+
+For each of them, `<A>`:
+
+| Attribute | |
+|---|---|
+| `<A>ASNs` | The origin AS numbers, ascending, comma separated: `64496`, or `64496,64497` for a prefix several ASes announce. |
+| `<A>ASOrgs` | The name of the organization holding each of those AS numbers, in the same order, separated by `;` (empty for one the data does not name), each with `%` written as `%25` and `;` as `%3B`: `Other GmbH;Quux%3B Ltd`. Absent when the data names none of them. (A string, not a ClassAd list: the HTCondorDB's projected reads do not return lists intact.) |
+| `<A>ASCountries` | Each one's organization's country (ISO 3166), likewise: `DE;FR`. Absent when none is known. |
+
+and once per row, when any of them is set, the data they came from:
+
+| Attribute | |
+|---|---|
+| `ASNPrefixData` | The prefix-to-AS files, comma separated, each `<name>@<date>#<sha>`: CAIDA's file name (which carries its date), the date the data was made (UTC) and the first twelve hex digits of the file's SHA-256, for example `routeviews-rv2-20261209-1200.pfx2as.gz@2026-12-09#3fa1c2d4e5f6`. The previous copy of a download is named the same way. A file of your own is named by its own name and modification time. |
+| `ASNOrgData` | The AS Organizations file, likewise. |
+
+The attributes describe the address as routed when the record was stored, not as routed now: a row is never rewritten. An address no prefix covers, a host name, the `Subject` of any other record type (an `app.ccb.request`'s is what the requester asked for), and the addresses a peer wrote into `Details` (a CCB registration's return address, for one) get none. No name is looked up in DNS, and no address is sent anywhere: the only network traffic is the download of the datasets. The attributes are auditd's: any of them a source's record carries is removed (in any case, however many times it is written), counted in the source's `ForgedNetworkAttrs` and logged (a warning at most once an hour per source).
+
+**The data.** auditd downloads the files itself (`AUDITD_ASN_DOWNLOAD`, on by default) into `AUDITD_ASN_DIR`, with golang-ccb's `asn` package, as htc-ccb does: the prefix-to-AS files daily, through each directory's `pfx2as-creation.log`, and the organizations file weekly, with conditional requests, a random time of day per host, backoff after failures (a `Retry-After` honoured up to one interval), checks of each file before it replaces the last (it must decompress and parse, and not shrink to under half), and the previous good copy kept. The requests say only `htcondor-auditd/<version> (+https://github.com/bbockelm/golang-auditd)`. The files on disk are loaded at startup, so a restarted auditd does not wait for the network; each new download is loaded as it is installed. `AUDITD_ASN_FILES` and `AUDITD_ASN_ORG_FILE` name files of your own, for a host with no route to CAIDA or a mirror; they are read again on a reconfigure when they changed. A mirror URL that cannot be used stops the downloads, and the files already downloaded are still loaded.
+
+With no data yet, records are stored without the attributes and the log says so once; records stored before the data arrived are not filled in afterwards (rows of the archive are appended, never rewritten).
+
+The download directory must be a real directory (not a symbolic link) owned by auditd's user and not writable by its group or others; auditd creates it if its parent exists. `condor_preen` removes what it does not know from `SPOOL`. The packaged `htcondor-auditd.conf` names the default directory:
+
+```conf
+VALID_SPOOL_FILES = $(VALID_SPOOL_FILES) htcondor-auditd-asn
+```
+
+and auditd logs a warning at startup and on reconfigure when `VALID_SPOOL_FILES` does not cover its directory in `SPOOL` (matched as `condor_preen` does: case included, `*` the only wildcard).
+
+**Sharing htc-ccb's directory.** On a host that also runs htc-ccb as the same user, point auditd at htc-ccb's directory and the two share one copy of the data and one daily fetch:
+
+```conf
+AUDITD_ASN_DIR = $(SPOOL)/htc-ccb-asn
+```
+
+The files and the state file have the same names and format in both. A lock on the directory lets one process download at a time; the other skips a check that the first made within half an interval, and loads what it installed. Both must run as the user that owns the directory.
+
+**Queries.** `events` takes `asn` (`AS64496` or `64496`: records whose peer that AS originates, alone or with others; several, comma separated: records whose peer's network is exactly those) and `asOrg` (an organization holding any part of the peer's network, by its whole name, case ignored). `peers` takes `asn` likewise, and each peer row carries the network its latest record named (`ASNs`, `ASOrgs`, `ASCountries` in `audit_peer_daily`). `networks` groups the peers by their `ASNs`: records, failures, denials, first and last, the peers; `asn` and `asOrg` (part of an organization's name) narrow it. The web interface has a Networks view, and the events view shows each peer's network and filters by it; the MCP tools follow the endpoints.
+
+**Sharing outside the site.** The AS numbers come from the RouteViews prefix-to-AS data; the organization names and countries from CAIDA's AS Organizations data. Both are used under CAIDA's Acceptable Use Agreement for publicly accessible datasets, a limited, non-exclusive and non-transferable license that asks publications using the data to cite it and to be reported to CAIDA (https://www.caida.org/catalog/datasets/publications/report-publication), and says nothing about passing the data on. So a de-identified export for someone outside the site carries the AS numbers (`<A>ASNs`, `ASNPrefixData`) of the addresses it exports, and leaves the organization names and countries (`<A>ASOrgs`, `<A>ASCountries`, `ASNOrgData`) out unless the person exporting asks for them explicitly (`ingest.ExportNetwork`). An export that carries any of them carries CAIDA's citation (`asndata.Citation`):
+
+```
+Routeviews Prefix to AS mappings Dataset for IPv4 and IPv6, https://www.caida.org/catalog/datasets/routeviews-prefix2as/
+The CAIDA UCSD AS to Organization Mapping Dataset, <date range used>, https://www.caida.org/data/as_organizations/
+```
+
+with the date range of the files the exported records name.
+
 ## Summaries
 
 auditd keeps per-period summaries of the `audit` archive. They hold counts and first and last seen, and are kept longer than the raw records (`AUDITD_SUMMARY_MAX_AGE`). Raw records keep the exact timeline, error text and details.
@@ -395,7 +460,7 @@ auditd keeps per-period summaries of the `audit` archive. They hold counts and f
 | Table | One row per | Holds |
 |---|---|---|
 | `audit_hourly` | hour, `Type`, `Outcome`, `Reason`, `Subsys`, `Host`, `OpeningProtocol` | `Records`; `RateLimited` (events counted in `audit.dropped` records, not recorded); and `Events` (records weighted by `SampleWeight`, plus `RateLimited`) |
-| `audit_peer_daily` | day, `PeerHost` | `Records`, `Failures`, `Denials`, `First`, `Last`, `RateLimited`; `Counts` by `Type`, `Outcome` and `Reason`, each with its `Records` and `RateLimited`; `Openings`, failed handshakes by `OpeningProtocol`; `Identities` seen from the peer |
+| `audit_peer_daily` | day, `PeerHost` | `Records`, `Failures`, `Denials`, `First`, `Last`, `RateLimited`; `Counts` by `Type`, `Outcome` and `Reason`, each with its `Records` and `RateLimited`; `Openings`, failed handshakes by `OpeningProtocol`; `Identities` seen from the peer; `ASNs`, `ASOrgs`, `ASCountries`, the peer's network as its latest record of the day named it (see Networks) |
 | `audit_identity_daily` | day, `Identity`, `EstablishedBy` | the same totals; `Counts` by `Type` and `Outcome`; `Peers` and `Daemons` (sources) |
 | `audit_credential_daily` | day, `CredKey` | the totals; `Issuer`, `Subject`, `KeyId`, `Jti`, `CertSHA256`, `CertSubject`; `Hosts`, `Daemons`, `Users` |
 | `audit_session_index` | day, `SessionRef` | the totals; `Identity`; `CreatingPeer`; `Peers`; `Daemons`; `Resumptions`, `ResumeFailures`; `Ended`, `EndedReason`; `ResumedElsewhere` and `ElsewherePeers` |
@@ -486,8 +551,8 @@ With `AUDITD_HTTP_ADDRESS` set, auditd serves on one HTTPS listener:
 
 | Path | |
 |---|---|
-| `/` | The web interface: overview (failed authentication over time, openings by protocol, top peers by failures with their openings and rate-limited counts, sources, coverage gaps), events (raw records, newest first, filtered by window, type, outcome, host, source, subsystem, identity (and how it was established), peer, actor, session, credential or opening protocol; each row opens to the whole record, and a failed handshake's opening bytes show as hex, as ASCII and as the protocol read in them), openings (failed handshakes by opening protocol, and the peers that sent them), search, sessions and a session's timeline, credentials and one credential, identities and one identity (its sessions, credentials, peers, daemons and latest records), actors, sessions resumed elsewhere, inventory (versions with filters such as `condor<24.0.5`, coverage, changes) and sources. Identities, peers, sessions, credentials, hosts and sources link to the views filtered to them; filters are kept in the page's query string. Every table sorts by any column: a paged listing is sorted whole by the server, and the sort is kept in the query string with the filters; raw records (events, search, inventory changes) sort by time across pages, and by other columns within the page shown. Read-only. Every view says what it was read from: raw records, a summary (and the time it covers records through), or a table. |
-| `/api/v1/<endpoint>` | JSON, one GET endpoint per `query.Querier` method: `failed-auth`, `failed-auth-trend`, `session`, `sessions`, `credential`, `credentials`, `sources`, `search`, `events`, `record`, `peers`, `openings`, `identities`, `actors`, `resumed-elsewhere`, `versions`, `coverage`, `changes`, `text-indexes`. Query parameters are the request's fields (`since=24h`, `by=user`, `limit=50`, ...); the answer is the result, `basis` included. Listings take `sort` (a column; the OpenAPI document lists each endpoint's, its default first) and `order` (`asc` or `desc`), applied before paging; a cursor holds only for the sort it came with. Raw records sort by `time` only. Times are RFC 3339, or durations back from now (`90m`, `24h`, `7d`, `2w`). A request the query refuses is 400; a failing HTCondorDB 502; past the deadline 504; too many queries running 503. |
+| `/` | The web interface: overview (failed authentication over time, openings by protocol, top peers by failures with their openings and rate-limited counts, sources, coverage gaps), events (raw records, newest first, filtered by window, type, outcome, host, source, subsystem, identity (and how it was established), peer, the peer's AS number or network holder, actor, session, credential or opening protocol; each row opens to the whole record, and a failed handshake's opening bytes show as hex, as ASCII and as the protocol read in them), openings (failed handshakes by opening protocol, and the peers that sent them), networks (peers grouped by their origin ASes), search, sessions and a session's timeline, credentials and one credential, identities and one identity (its sessions, credentials, peers, daemons and latest records), actors, sessions resumed elsewhere, inventory (versions with filters such as `condor<24.0.5`, coverage, changes) and sources. Identities, peers, sessions, credentials, hosts and sources link to the views filtered to them; filters are kept in the page's query string. Every table sorts by any column: a paged listing is sorted whole by the server, and the sort is kept in the query string with the filters; raw records (events, search, inventory changes) sort by time across pages, and by other columns within the page shown. Read-only. Every view says what it was read from: raw records, a summary (and the time it covers records through), or a table. |
+| `/api/v1/<endpoint>` | JSON, one GET endpoint per `query.Querier` method: `failed-auth`, `failed-auth-trend`, `session`, `sessions`, `credential`, `credentials`, `sources`, `search`, `events`, `record`, `peers`, `networks`, `openings`, `identities`, `actors`, `resumed-elsewhere`, `versions`, `coverage`, `changes`, `text-indexes`. Query parameters are the request's fields (`since=24h`, `by=user`, `limit=50`, ...); the answer is the result, `basis` included. Listings take `sort` (a column; the OpenAPI document lists each endpoint's, its default first) and `order` (`asc` or `desc`), applied before paging; a cursor holds only for the sort it came with. Raw records sort by `time` only. Times are RFC 3339, or durations back from now (`90m`, `24h`, `7d`, `2w`). A request the query refuses is 400; a failing HTCondorDB 502; past the deadline 504; too many queries running 503. |
 | `/api/v1/openapi.json` | The API as an OpenAPI 3.1 document. |
 | `/mcp` | MCP over Streamable HTTP: one read-only tool per endpoint (`failed_auth`, `session`, `search`, ...), with input schemas from the request fields and output schemas from the results. |
 | `/auth/login`, `/auth/callback`, `/auth/logout`, `/auth/whoami` | Browser sign-in at the OpenID provider. |
@@ -583,7 +648,8 @@ htcondor-audit-query [-db ADDR] [-token FILE] [-timeout DUR] [-json] COMMAND [AR
 | `credential <jti\|cert-sha256\|CredKey> [-since 0]` | Where a token or certificate was used: uses, hosts, daemons, users, first and last; from raw records, by daemon, type and outcome too. |
 | `sources` | The `audit_sources` table. |
 | `search <query> [-since 0] [-type T,...] [-field all\|identity\|credential\|error]` | Full-text search, newest first. |
-| `peers [-since 24h] [-peer HOST]` | Per peer host: records, failures, denials, rate-limited, first and last, openings by protocol, identities. |
+| `peers [-since 24h] [-peer HOST] [-asn ASN]` | Per peer host: records, failures, denials, rate-limited, first and last, openings by protocol, identities, network. |
+| `networks [-since 24h] [-asn ASN[,ASN...]] [-org TEXT]` | Peer activity by the peers' networks (origin ASes, and the organization and country holding them). |
 | `openings [-since 24h] [-protocol P] [-peer HOST]` | Failed handshakes of clients that do not speak CEDAR, by the protocol of their opening bytes: totals, and per peer host. |
 | `identities [-since 24h] [-identity ID] [-established-by authentication\|actor]` | Per identity, and how it was established (authentication, or an application's actor): records, failures, denials, peers, daemons. |
 | `actors [-since 24h] [-actor A] [-on-behalf-of B]` | `app.*` events by actor, the identity acted for, and type. |
@@ -629,7 +695,8 @@ The unit tests use a real dbrpc server over an in-process catalog (`internal/dbt
 | `cmd/htcondor-audit-bridge` | The bridge daemon for C++ schedds. |
 | `bridge` | The C++ audit log parser and follower. |
 | `collect` | Discovery, one runner per source, `audit_sources` rows, metrics, status. |
-| `ingest` | The checks, and the rows a line becomes. |
+| `ingest` | The checks, and the rows a line becomes, network attributes included. |
+| `asndata` | The prefix-to-AS and AS Organizations data the network attributes come from: downloads and loading. |
 | `store` | The HTCondorDB connection, tables, de-duplicating archive writer, cursor codec. |
 | `query` | The queries: `Querier`, one typed API for the CLI and other front ends. |
 | `summary` | The summary tables: computing, catching up, retention, merging periods. |

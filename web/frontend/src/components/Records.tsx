@@ -3,7 +3,7 @@
 import { Fragment, useState } from 'react';
 import { useAPI } from '@/lib/api';
 import type { AuditRecord, RecordResult } from '@/lib/types';
-import { formatTime, recordTime, str } from '@/lib/format';
+import { formatTime, networkLabel, recordTime, str } from '@/lib/format';
 import { recordIdentity } from '@/lib/identity';
 import { text, time, useClientSort, type SortSpec, type SortState, type TableSort } from '@/lib/sort';
 import { CredentialLink, EventsLink, IdentityLink, SessionLink } from './Links';
@@ -136,6 +136,13 @@ export function RecordTable({
                       </EventsLink>
                     ) : (
                       str(r.Peer)
+                    )}
+                    {str(r.PeerASNs) && (
+                      <div className="text-xs">
+                        <EventsLink filter={{ asn: str(r.PeerASNs) }} title="Records from this network">
+                          {networkLabel(str(r.PeerASNs), r.PeerASOrgs, r.PeerASCountries)}
+                        </EventsLink>
+                      </div>
                     )}
                   </Td>
                   <Td>

@@ -724,3 +724,78 @@ func TestRollupReplacesOtherKeys(t *testing.T) {
 		t.Errorf("after recomputing:\n got %v\nwant %v", got, want)
 	}
 }
+
+// TestPeerNetwork: a peer's row names the network of its latest enriched record, in the raw
+// computation, in the stored rows and across days; a peer with no enriched record names none.
+// The organizations are lists aligned with the AS numbers, and a name with "; " in it survives.
+func TestPeerNetwork(t *testing.T) {
+	f := newFixture(t)
+	h := time.Hour
+	net := func(at time.Time, peer, asns, lists string) ev {
+		a := map[string]string{audit.AttrType: "handshake.failed", audit.AttrOutcome: "failure", audit.AttrPeer: peer}
+		if asns != "" {
+			a[ingest.AttrPeerASNs] = asns
+		}
+		return ev{at: at, attrs: a, extra: lists}
+	}
+	f.add(
+		net(at(1*h), "192.0.2.1:1", "64496", `[ PeerASOrgs = "Example Networks, Inc."; PeerASCountries = "US" ]`),
+		// Re-routed later that day.
+		net(at(3*h), "192.0.2.1:2", "64497,64498", `[ PeerASOrgs = "Other GmbH;Quux%3B Ltd"; PeerASCountries = "DE;FR" ]`),
+		net(at(2*h), "192.0.2.1:3", "64496", `[ PeerASOrgs = "Example Networks, Inc."; PeerASCountries = "US" ]`),
+		net(at(25*h), "192.0.2.1:4", "64499", ""), // no organization data
+		net(at(26*h), "192.0.2.1:5", "", ""),      // stored with no data loaded
+		net(at(1*h), "192.0.2.2:1", "", ""),
+	)
+	ctx := context.Background()
+	day := Window{From: day0, To: day0.Add(24 * h)}
+	raw, err := Peers(ctx, f.c, day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byPeer := map[string]PeerRow{}
+	for _, p := range raw {
+		byPeer[p.PeerHost] = p
+	}
+	want := Network{ASNs: "64497,64498", ASOrgs: []string{"Other GmbH", "Quux; Ltd"}, ASCountries: []string{"DE", "FR"},
+		Seen: at(3 * h).UnixNano()}
+	if n := byPeer["192.0.2.1"].Network; !reflect.DeepEqual(n, want) {
+		t.Errorf("day 0 network %+v, want %+v", n, want)
+	}
+	if n := byPeer["192.0.2.2"].Network; !reflect.DeepEqual(n, Network{}) {
+		t.Errorf("a peer with no enriched record: %+v", n)
+	}
+	f.clock = at(30 * h)
+	f.once(f.rollup(Config{}))
+	stored := rowsOf[PeerRow](f, store.TablePeerDaily)
+	for _, p := range stored {
+		if p.PeerHost == "192.0.2.1" && p.Period == day0.Unix() && !reflect.DeepEqual(p.Network, want) {
+			t.Errorf("stored day 0 %+v, raw %+v", p.Network, want)
+		}
+	}
+	for _, p := range MergePeers(stored) {
+		if p.PeerHost == "192.0.2.1" && (p.ASNs != "64499" || p.ASOrgs != nil) {
+			t.Errorf("across days %+v; want the latest", p.Network)
+		}
+	}
+	// Merging keeps the later network whatever order the rows come in; of two seen at once, the
+	// same one either way.
+	early, late := PeerRow{PeerHost: "x", Network: Network{ASNs: "1", Seen: 10}}, PeerRow{PeerHost: "x", Network: Network{ASNs: "2", Seen: 20}}
+	tied := PeerRow{PeerHost: "x", Network: Network{ASNs: "3", Seen: 20}}
+	none := PeerRow{PeerHost: "x"}
+	for _, rows := range [][]PeerRow{{early, late, none}, {late, none, early}, {none, early, late}} {
+		if m := MergePeers(rows); m[0].ASNs != "2" {
+			t.Errorf("merged %+v", m[0].Network)
+		}
+	}
+	for _, rows := range [][]PeerRow{{late, tied}, {tied, late}, {none, tied, early, late}} {
+		if m := MergePeers(rows); m[0].ASNs != "3" {
+			t.Errorf("a tie merged to %+v", m[0].Network)
+		}
+	}
+	sameASNs := PeerRow{PeerHost: "x", Network: Network{ASNs: "2", ASOrgs: []string{"B"}, Seen: 20}}
+	other := PeerRow{PeerHost: "x", Network: Network{ASNs: "2", ASOrgs: []string{"A"}, Seen: 20}}
+	if a, b := MergePeers([]PeerRow{sameASNs, other}), MergePeers([]PeerRow{other, sameASNs}); !reflect.DeepEqual(a, b) {
+		t.Errorf("a tie on the organizations depends on order: %+v, %+v", a[0].Network, b[0].Network)
+	}
+}

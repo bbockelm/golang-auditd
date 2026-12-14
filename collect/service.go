@@ -45,6 +45,9 @@ type Config struct {
 	IdleTimeout      time.Duration
 	Metrics          *Metrics     // nil makes a private set
 	Logger           *slog.Logger // nil discards
+	// ASN adds the network attributes (ASNs, organizations) to each record as it is stored; nil
+	// adds none.
+	ASN *ingest.ASNEnricher
 }
 
 // Service follows the audit journals of the sources Discovery finds into the audit table, and
@@ -301,6 +304,7 @@ func (s *Service) startLocked(ctx context.Context, src Source) {
 	name := src.Name
 	claim := func(stream string) (string, bool) { return s.streams.claim(name, stream) }
 	r := newRunner(src, cursor, s.cfg.Read, s.archive, claim, s.cfg.IdleTimeout, s.metrics, s.log)
+	r.chk.ASN = s.cfg.ASN
 	rctx, cancel := context.WithCancel(ctx)
 	h := &runnerHandle{r: r, cancel: cancel, done: make(chan struct{})}
 	s.streams.setActive(name, true)

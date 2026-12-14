@@ -23,6 +23,8 @@ export interface EventFilters {
   credential?: string;
   text?: string;
   protocol?: string;
+  asn?: string;
+  asOrg?: string;
 }
 
 /** eventsHref is the events page filtered to f. */
@@ -38,6 +40,11 @@ export function sessionsHref(f: { since?: string; identity?: string; peer?: stri
 /** credentialsHref is the credentials page filtered to f. */
 export function credentialsHref(f: { since?: string; identity?: string; issuer?: string }): string {
   return `/credentials${queryString(f)}`;
+}
+
+/** networksHref is the networks page filtered to f. */
+export function networksHref(f: { since?: string; asn?: string; asOrg?: string }): string {
+  return `/networks${queryString(f)}`;
 }
 
 export const identityHref = (id: string, since?: string, establishedBy?: string) =>

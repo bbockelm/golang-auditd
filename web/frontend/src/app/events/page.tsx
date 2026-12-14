@@ -30,6 +30,8 @@ const defaults = {
   credential: '',
   text: '',
   protocol: '',
+  asn: '',
+  asOrg: '',
 };
 
 type Key = keyof typeof defaults;
@@ -50,6 +52,8 @@ const fields: { name: Key; label: string; placeholder?: string; wide?: boolean }
   { name: 'session', label: 'SessionRef' },
   { name: 'credential', label: 'Credential', placeholder: 'jti, fingerprint or CredKey' },
   { name: 'protocol', label: 'Opening protocol', placeholder: 'tls  http  ssh' },
+  { name: 'asn', label: 'Peer ASN (several: that set)', placeholder: 'AS64496' },
+  { name: 'asOrg', label: 'Peer network holder (whole name)', placeholder: 'Example Networks, Inc.' },
   { name: 'text', label: 'Text', placeholder: 'words that must all match', wide: true },
 ];
 

@@ -51,8 +51,11 @@ Commands:
   search <query> [-since 0] [-type T[,T]] [-field all|identity|credential|error]
         full-text search of the records, newest first. A query is words that
         must all match: word, prefix*, "a phrase", -excluded
-  peers [-since 24h] [-peer HOST]
-        per peer host: records, failures, denials, identities
+  peers [-since 24h] [-peer HOST] [-asn ASN]
+        per peer host: records, failures, denials, identities, network
+  networks [-since 24h] [-asn ASN[,ASN...]] [-org TEXT]
+        peer activity by the peers' networks: origin AS numbers, the
+        organization and country holding them, peers
   openings [-since 24h] [-protocol P] [-peer HOST]
         failed handshakes of clients that do not speak CEDAR, by the protocol
         of their first bytes (tls, http, ssh, ...), overall and per peer host
@@ -271,7 +274,7 @@ func (c *cmdFlags) windowAt(now time.Time) (query.Window, error) {
 func (c *cmdFlags) page() query.Page { return query.Page{Limit: *c.limit, Cursor: *c.cursor} }
 
 // commands lists the command names, for the unknown-command error.
-var commands = []string{"failed-auth", "session", "credential", "sources", "search", "peers", "openings", "identities", "actors",
+var commands = []string{"failed-auth", "session", "credential", "sources", "search", "peers", "networks", "openings", "identities", "actors",
 	"resumed-elsewhere", "versions", "coverage", "changes", "text-indexes"}
 
 // call is one command's parsed invocation.
@@ -353,9 +356,18 @@ var commandTable = map[string]command{
 	}},
 	"peers": {since: 24 * time.Hour, window: true, paged: true, setup: func(fs *flag.FlagSet) (runner, func() error) {
 		peer := fs.String("peer", "", "one peer host")
+		asn := fs.String("asn", "", "peers whose address this AS number originates (AS64496 or 64496)")
 		return func(ctx context.Context, c call) (any, func(io.Writer) error, error) {
-			r, err := c.q.Peers(ctx, query.PeersRequest{Window: c.w, Peer: *peer, Page: c.page})
+			r, err := c.q.Peers(ctx, query.PeersRequest{Window: c.w, Peer: *peer, ASN: *asn, Page: c.page})
 			return result(r, err, printPeers)
+		}, nil
+	}},
+	"networks": {since: 24 * time.Hour, window: true, paged: true, setup: func(fs *flag.FlagSet) (runner, func() error) {
+		asn := fs.String("asn", "", "networks one of whose AS numbers this is (AS64496 or 64496)")
+		org := fs.String("org", "", "networks whose organization's name contains this text")
+		return func(ctx context.Context, c call) (any, func(io.Writer) error, error) {
+			r, err := c.q.Networks(ctx, query.NetworksRequest{Window: c.w, ASN: *asn, ASOrg: *org, Page: c.page})
+			return result(r, err, printNetworks)
 		}, nil
 	}},
 	"openings": {since: 24 * time.Hour, window: true, paged: true, setup: func(fs *flag.FlagSet) (runner, func() error) {
@@ -669,10 +681,41 @@ func printSearch(out io.Writer, r *query.SearchResult) error {
 func printPeers(out io.Writer, r *query.PeersResult) error {
 	basisLine(out, r.Basis)
 	w := table(out)
-	_, _ = fmt.Fprintln(w, "PEER\tRECORDS\tFAILURES\tDENIALS\tRATE-LIMITED\tFIRST\tLAST\tOPENINGS\tIDENTITIES")
+	_, _ = fmt.Fprintln(w, "PEER\tRECORDS\tFAILURES\tDENIALS\tRATE-LIMITED\tFIRST\tLAST\tOPENINGS\tIDENTITIES\tNETWORK")
 	for _, p := range r.Rows {
-		_, _ = fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\t%s\t%s\t%s\t%s\n", p.PeerHost, p.Records, p.Failures, p.Denials, p.RateLimited,
-			nsTime(p.First), nsTime(p.Last), openings(p.Openings), names(p.Identities))
+		_, _ = fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\t%s\t%s\t%s\t%s\t%s\n", p.PeerHost, p.Records, p.Failures, p.Denials, p.RateLimited,
+			nsTime(p.First), nsTime(p.Last), openings(p.Openings), names(p.Identities), network(p.Network))
+	}
+	err := w.Flush()
+	nextLine(out, r.PageInfo)
+	return err
+}
+
+// network is a peer's network as one column: "AS64497 Other GmbH (DE), AS64498 Quux (FR)".
+func network(n summary.Network) string {
+	if n.ASNs == "" {
+		return "-"
+	}
+	parts := strings.Split(n.ASNs, ",")
+	for i := range parts {
+		parts[i] = "AS" + parts[i]
+		if i < len(n.ASOrgs) && n.ASOrgs[i] != "" {
+			parts[i] += " " + n.ASOrgs[i]
+		}
+		if i < len(n.ASCountries) && n.ASCountries[i] != "" {
+			parts[i] += " (" + n.ASCountries[i] + ")"
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+func printNetworks(out io.Writer, r *query.NetworksResult) error {
+	basisLine(out, r.Basis)
+	w := table(out)
+	_, _ = fmt.Fprintln(w, "NETWORK\tPEERS\tRECORDS\tFAILURES\tDENIALS\tRATE-LIMITED\tFIRST\tLAST\tPEER HOSTS")
+	for _, n := range r.Networks {
+		_, _ = fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%s\n", network(n.Network), n.PeerCount, n.Records, n.Failures,
+			n.Denials, n.RateLimited, nsTime(n.First), nsTime(n.Last), names(n.Peers))
 	}
 	err := w.Flush()
 	nextLine(out, r.PageInfo)

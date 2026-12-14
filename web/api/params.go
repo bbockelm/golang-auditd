@@ -77,6 +77,10 @@ var paramDocs = map[string]string{
 	"order": "The sort direction: asc or desc. Empty is the column's own default: descending for counts and " +
 		"times, ascending for text. A cursor holds only for the sort and order it was returned with.",
 	"protocol": "Only failed handshakes whose opening bytes were read as this protocol.",
+	"asn": "Only peers whose address this AS number originates (AS64496 or 64496), or, given several separated " +
+		"by commas, whose network is exactly those, as auditd recorded it when it stored the record.",
+	"asOrg": "Only peers whose network an organization of this name holds part of, as auditd recorded it when it " +
+		"stored the record: its whole name for events (case ignored), part of it for networks.",
 }
 
 var paramEnums = map[string][]string{

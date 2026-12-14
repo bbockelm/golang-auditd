@@ -393,9 +393,21 @@ func Peers(ctx context.Context, db AggDB, w Window) ([]PeerRow, error) {
 	for _, r := range openings {
 		byPeer[r.g[0]] = append(byPeer[r.g[0]], OpeningCount{Protocol: r.g[1], Records: r.v[0]})
 	}
+	nets, err := aggregate(ctx, db, and(c, defined(ingest.AttrPeerASNs)),
+		[]string{ingest.AttrPeerHost, ingest.AttrPeerASNs, ingest.AttrPeerASOrgs, ingest.AttrPeerASCountries}, maxTimeA)
+	if err != nil {
+		return nil, err
+	}
+	netOf := map[string]Network{}
+	for _, r := range nets {
+		n := netOf[r.g[0]]
+		n.Newer(Network{ASNs: r.g[1], ASOrgs: ingest.DecodeNames(r.g[2]), ASCountries: ingest.DecodeNames(r.g[3]), Seen: r.v[0]})
+		netOf[r.g[0]] = n
+	}
 	out := make([]PeerRow, 0, len(totals))
 	for k, t := range totals {
-		row := PeerRow{PeerHost: k, Totals: *t, RateLimited: rateLimited[k], Counts: counts[k], Identities: names(ids, k)}
+		row := PeerRow{PeerHost: k, Totals: *t, RateLimited: rateLimited[k], Counts: counts[k], Identities: names(ids, k),
+			Network: netOf[k]}
 		if o := byPeer[k]; len(o) > 0 {
 			sortOpenings(o)
 			row.Openings = o
