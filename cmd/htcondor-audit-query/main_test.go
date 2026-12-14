@@ -88,7 +88,7 @@ func TestDispatch(t *testing.T) {
 	}
 
 	for _, c := range [][]string{{"failed-auth"}, {"failed-auth", "-since", "0"}, {"session", "nope"}, {"credential", "nope"},
-		{"search", "matching", "-since", "2h"}, {"peers"}, {"openings"}, {"openings", "-protocol", "tls"}, {"identities"}, {"actors", "-mode", "summary"}, {"resumed-elsewhere"},
+		{"search", "matching", "-since", "2h"}, {"peers"}, {"peers", "-asn", "AS64496"}, {"networks"}, {"networks", "-org", "x"}, {"openings"}, {"openings", "-protocol", "tls"}, {"identities"}, {"actors", "-mode", "summary"}, {"resumed-elsewhere"},
 		{"versions", "condor<24"}, {"coverage"}, {"changes"}, {"text-indexes"}} {
 		out.Reset()
 		if err := dispatch(ctx, c[0], c[1:], connect, &out, o); err != nil {

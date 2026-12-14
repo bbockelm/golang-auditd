@@ -36,6 +36,13 @@ type following struct {
 
 func follow(t *testing.T, dial store.Dialer, d *Discovery, read ReadFunc, discoverEvery time.Duration) *following {
 	t.Helper()
+	return followWith(t, dial, d, read, discoverEvery, nil)
+}
+
+// followWith is follow with records enriched by e.
+func followWith(t *testing.T, dial store.Dialer, d *Discovery, read ReadFunc, discoverEvery time.Duration,
+	e *ingest.ASNEnricher) *following {
+	t.Helper()
 	conn := store.NewConn(dial, 0)
 	svc, err := New(Config{
 		Store:            store.New(conn, store.ArchiveOptions{}),
@@ -44,6 +51,7 @@ func follow(t *testing.T, dial store.Dialer, d *Discovery, read ReadFunc, discov
 		DiscoverInterval: discoverEvery,
 		StateInterval:    20 * time.Millisecond,
 		Logger:           slog.New(slog.NewTextHandler(io.Discard, nil)),
+		ASN:              e,
 	})
 	if err != nil {
 		t.Fatal(err)

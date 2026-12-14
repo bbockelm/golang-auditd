@@ -27,7 +27,9 @@ const MaxRecordLimit = 1000
 // established it (User, else AuthenticatedAs), else an application named it (Actor).
 // EstablishedBy ("authentication" or "actor") keeps the records whose identity was established
 // that way. Identity compares as ClassAd strings do, ignoring case; with IdentityExact it must
-// match exactly, as an Identities row (grouped by the exact name) counts the records.
+// match exactly, as an Identities row (grouped by the exact name) counts the records. ASN keeps
+// the records whose Peer that AS number originates, and ASOrg those whose Peer's network an
+// organization of that name holds, as auditd recorded them at ingest (PeerASNs, PeerASOrg).
 type EventsRequest struct {
 	Window
 	Type          string   `json:"type,omitempty"`
@@ -45,6 +47,8 @@ type EventsRequest struct {
 	Credential    string   `json:"credential,omitempty"`
 	Text          string   `json:"text,omitempty"`
 	Protocol      string   `json:"protocol,omitempty"`
+	ASN           string   `json:"asn,omitempty"`
+	ASOrg         string   `json:"asOrg,omitempty"`
 	SortBy
 	Page
 }
@@ -63,7 +67,7 @@ var eventAttrs = append(append([]string(nil), searchAttrs...), audit.AttrDirecti
 	ingest.AttrSessionPeerHost, audit.AttrStage, ingest.AttrCheckKey, ingest.AttrCredJti, ingest.AttrCredCertSHA256)
 
 // eventsConstraint is the constraint an EventsRequest's filters make, without the window.
-func eventsConstraint(req EventsRequest) []string {
+func eventsConstraint(req EventsRequest) ([]string, error) {
 	var parts []string
 	eq := func(attr, v string) {
 		if v = strings.TrimSpace(v); v != "" {
@@ -90,7 +94,9 @@ func eventsConstraint(req EventsRequest) []string {
 		parts = append(parts, "("+oneOf(ingest.AttrCredKey, credKeys(c))+")")
 	}
 	eq(ingest.AttrOpeningProtocol, strings.ToLower(req.Protocol))
-	return parts
+	eq(ingest.AttrPeerASOrg, req.ASOrg)
+	asn, err := asnConstraint(req.ASN)
+	return append(parts, asn...), err
 }
 
 // identityConstraint selects the records that name identity (any, when "") established as
@@ -152,7 +158,11 @@ func (q *Querier) Events(ctx context.Context, req EventsRequest) (*EventsResult,
 	if !req.Since.IsZero() {
 		parts = append(parts, fmt.Sprintf("%s >= %d", audit.AttrTime, req.Since.UnixNano()))
 	}
-	parts = append(parts, eventsConstraint(req)...)
+	filters, err := eventsConstraint(req)
+	if err != nil {
+		return nil, err
+	}
+	parts = append(parts, filters...)
 	if text := strings.TrimSpace(req.Text); text != "" {
 		if ok, msg := q.TextSearch(ctx); !ok {
 			return nil, invalid("text: %s", msg)

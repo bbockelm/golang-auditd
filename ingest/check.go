@@ -116,6 +116,9 @@ type Checker struct {
 	State State
 	ID    Identity
 	Now   func() time.Time // nil means time.Now
+	// ASN adds the network attributes to each record row; nil adds none (and still removes any
+	// the record carried).
+	ASN *ASNEnricher
 }
 
 func (c *Checker) now() int64 {
@@ -440,6 +443,7 @@ func (c *Checker) stamp(ad *classad.ClassAd) {
 func (c *Checker) recordRow(ad *classad.ClassAd, lineHash string) *classad.ClassAd {
 	c.stamp(ad)
 	Derive(ad)
+	c.ASN.Enrich(ad)
 	ad.InsertAttrString(AttrLineHash, lineHash)
 	return ad
 }

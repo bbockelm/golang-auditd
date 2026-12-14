@@ -52,7 +52,7 @@ var searchAttrs = []string{audit.AttrTime, audit.AttrType, audit.AttrOutcome, au
 	audit.AttrAuthenticatedAs, ingest.AttrIdentity, audit.AttrAuthMethod, audit.AttrSessionRef, audit.AttrCommandName,
 	audit.AttrActor, audit.AttrOnBehalfOf, audit.AttrTarget, audit.AttrSubject, ingest.AttrCredKey, ingest.AttrCredIssuer,
 	ingest.AttrCredSubject, ingest.AttrSource, audit.AttrStreamID, audit.AttrSeq, ingest.AttrOpening, ingest.AttrOpeningProtocol,
-	audit.AttrDroppedTotal}
+	audit.AttrDroppedTotal, ingest.AttrPeerASNs, ingest.AttrPeerASOrg, ingest.AttrPeerASCountry}
 
 // textProbe is true on any row of a server that evaluates textMatch, and false (an unknown
 // function is an error) on one that does not.

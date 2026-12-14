@@ -113,6 +113,9 @@ func (f *fakeQuerier) Openings(ctx context.Context, r query.OpeningsRequest) (*q
 func (f *fakeQuerier) Peers(ctx context.Context, r query.PeersRequest) (*query.PeersResult, error) {
 	return ans(ctx, f, r, func(b query.Basis) *query.PeersResult { return &query.PeersResult{Basis: b} })
 }
+func (f *fakeQuerier) Networks(ctx context.Context, r query.NetworksRequest) (*query.NetworksResult, error) {
+	return ans(ctx, f, r, func(b query.Basis) *query.NetworksResult { return &query.NetworksResult{Basis: b} })
+}
 func (f *fakeQuerier) Identities(ctx context.Context, r query.IdentitiesRequest) (*query.IdentitiesResult, error) {
 	return ans(ctx, f, r, func(b query.Basis) *query.IdentitiesResult { return &query.IdentitiesResult{Basis: b} })
 }
@@ -201,8 +204,12 @@ func TestEndpoints(t *testing.T) {
 			Window: query.Window{Since: now.Add(-time.Hour)}, Type: "auth.", Outcome: []string{"failure", "denied"}, Host: "ap1",
 			Source: "SCHEDD/ap1", Subsys: "SCHEDD", Identity: "alice", Peer: "ep1", Actor: "api", OnBehalfOf: "bob",
 			Session: "sr-1", Credential: "jti:abc", Text: "token", Protocol: "ssh", Page: query.Page{Limit: 50, Cursor: "123"}}},
+		{"events?since=1h&asn=AS64496&asOrg=Example+Org", query.EventsRequest{Window: query.Window{Since: now.Add(-time.Hour)},
+			ASN: "AS64496", ASOrg: "Example Org"}},
 		{"record?source=SCHEDD/ap1&stream=s1&seq=42", query.RecordRequest{Source: "SCHEDD/ap1", Stream: "s1", Seq: 42}},
-		{"peers?peer=ap1.example.org&since=0", query.PeersRequest{Peer: "ap1.example.org"}},
+		{"peers?peer=ap1.example.org&since=0&asn=64496", query.PeersRequest{Peer: "ap1.example.org", ASN: "64496"}},
+		{"networks?since=7d&asn=64496&asOrg=example&sort=peers", query.NetworksRequest{Window: query.Window{Since: now.Add(-7 * day)},
+			ASN: "64496", ASOrg: "example", SortBy: query.SortBy{Sort: "peers"}}},
 		{"openings?since=7d&protocol=http2-preface&peer=203.0.113.5&mode=summary", query.OpeningsRequest{
 			Window: query.Window{Since: now.Add(-7 * day), Mode: "summary"}, Protocol: "http2-preface", Peer: "203.0.113.5"}},
 		{"identities?identity=alice@pool", query.IdentitiesRequest{Identity: "alice@pool"}},
@@ -213,7 +220,7 @@ func TestEndpoints(t *testing.T) {
 		{"changes?kind=version&daemon=ap1&since=90m", query.ChangesRequest{Since: now.Add(-90 * time.Minute), Kind: "version", Daemon: "ap1"}},
 		{"text-indexes", query.TextIndexesRequest{}},
 	}
-	if len(cases) != len(Endpoints) {
+	if len(cases) != len(Endpoints)+1 { // events twice
 		t.Fatalf("%d cases for %d endpoints", len(cases), len(Endpoints))
 	}
 	for _, c := range cases {
@@ -423,8 +430,8 @@ func TestSortParams(t *testing.T) {
 			t.Errorf("%s: the tool's sort argument %+v", e.Name, in)
 		}
 	}
-	if sortable != 12 {
-		t.Errorf("%d sortable endpoints, want 12", sortable)
+	if sortable != 13 {
+		t.Errorf("%d sortable endpoints, want 13", sortable)
 	}
 	if e, _ := Lookup("sessions"); !slices.Equal(paramNamed(e, "sort").Enum[:2], []string{"last", "sessionRef"}) {
 		t.Errorf("sessions sort keys %v", paramNamed(e, "sort").Enum)

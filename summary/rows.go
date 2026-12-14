@@ -175,6 +175,26 @@ type PeerRow struct {
 	Identities  Names   `classad:"Identities" json:"identities"`
 	// Openings counts the peer's failed handshakes by the protocol of their opening bytes.
 	Openings []OpeningCount `classad:"Openings,omitempty" json:"openings,omitempty"`
+	// Network is the peer's network as its latest enriched record of the period names it (its
+	// PeerASNs, PeerASOrg and PeerASCountry); empty when no record was enriched.
+	Network
+}
+
+// Network is a peer's origin AS numbers (ingest's PeerASNs: ascending, comma separated), and the
+// organizations and countries holding them.
+type Network struct {
+	ASNs      string `classad:"ASNs,omitempty" json:"asns,omitempty"`
+	ASOrg     string `classad:"ASOrg,omitempty" json:"asOrg,omitempty"`
+	ASCountry string `classad:"ASCountry,omitempty" json:"asCountry,omitempty"`
+	// Seen is the event time (Unix nanoseconds) of the latest record naming it.
+	Seen int64 `classad:"NetworkSeen,omitempty" json:"-"`
+}
+
+// newer keeps o when it was seen later.
+func (n *Network) newer(o Network) {
+	if o.ASNs != "" && o.Seen >= n.Seen {
+		*n = o
+	}
 }
 
 // IdentityRow is one row of audit_identity_daily: the records on one day that name one identity,

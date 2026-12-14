@@ -57,3 +57,15 @@ export function recordTime(r: Record<string, unknown>): Date | undefined {
   const t = r.Time;
   return typeof t === 'number' ? fromNanos(t) : undefined;
 }
+
+/** networkLabel writes a peer's network: "AS64496 Example Networks, Inc. (US)"; "" without ASNs. */
+export function networkLabel(asns: string | undefined, org?: string, country?: string): string {
+  if (!asns) return '';
+  let s = asns
+    .split(',')
+    .map((n) => `AS${n}`)
+    .join(', ');
+  if (org) s += ` ${org}`;
+  if (country) s += ` (${country})`;
+  return s;
+}
