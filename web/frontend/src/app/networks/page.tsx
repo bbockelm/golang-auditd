@@ -17,8 +17,8 @@ import { Table, Td, Th } from '@/components/Table';
 const columns = {
   trouble: count<NetworkRow>((r) => r.failures + r.denials),
   asns: text<NetworkRow>((r) => r.asns ?? ''),
-  asOrg: text<NetworkRow>((r) => r.asOrg ?? ''),
-  asCountry: text<NetworkRow>((r) => r.asCountry ?? ''),
+  asOrgs: text<NetworkRow>((r) => (r.asOrgs ?? []).join(', ')),
+  asCountries: text<NetworkRow>((r) => (r.asCountries ?? []).join(', ')),
   peers: count<NetworkRow>((r) => r.peerCount),
   records: count<NetworkRow>((r) => r.records),
   failures: count<NetworkRow>((r) => r.failures),
@@ -79,7 +79,7 @@ export default function Networks() {
             <thead>
               <tr>
                 <Th sort={sort.th('asns')}>Network</Th>
-                <Th sort={sort.th('asCountry')}>Country</Th>
+                <Th sort={sort.th('asCountries')}>Countries</Th>
                 <Th num sort={sort.th('peers')}>
                   Peers
                 </Th>
@@ -102,14 +102,14 @@ export default function Networks() {
                 <tr key={r.asns ?? ''}>
                   <Td>
                     {r.asns ? (
-                      <EventsLink filter={{ asn: r.asns.split(',')[0], since }} title="Records from this network">
-                        {networkLabel(r.asns, r.asOrg)}
+                      <EventsLink filter={{ asn: r.asns, since }} title="Records from this network">
+                        {networkLabel(r.asns, r.asOrgs)}
                       </EventsLink>
                     ) : (
                       <span className="text-ink-500">(no network data)</span>
                     )}
                   </Td>
-                  <Td>{r.asCountry ?? ''}</Td>
+                  <Td>{[...new Set((r.asCountries ?? []).filter(Boolean))].join(', ')}</Td>
                   <Td num>{formatCount(r.peerCount)}</Td>
                   <Td num>{formatCount(r.records)}</Td>
                   <Td num>{formatCount(r.failures)}</Td>

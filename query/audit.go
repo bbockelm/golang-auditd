@@ -381,7 +381,8 @@ func (q *Querier) Sources(ctx context.Context) (*SourcesResult, error) {
 }
 
 // PeersRequest asks for peer hosts' activity; Peer narrows it to one host, ASN to the hosts whose
-// network that AS number originates.
+// network that AS number originates part of (or, given several separated by commas, whose network
+// is exactly those).
 type PeersRequest struct {
 	Window
 	Peer string `json:"peer,omitempty"`
@@ -400,13 +401,9 @@ type PeersResult struct {
 // Peers returns per peer host its records by type, outcome and reason, and the identities seen
 // from it.
 func (q *Querier) Peers(ctx context.Context, req PeersRequest) (*PeersResult, error) {
-	var asn uint32
-	if s := strings.TrimSpace(req.ASN); s != "" {
-		n, err := ingest.ParseASN(s)
-		if err != nil {
-			return nil, invalid("asn: %v", err)
-		}
-		asn = n
+	asn, err := parseASNFilter(req.ASN)
+	if err != nil {
+		return nil, err
 	}
 	b, w, err := q.plan(req.Window, store.TablePeerDaily)
 	if err != nil {
@@ -429,9 +426,7 @@ func (q *Querier) Peers(ctx context.Context, req PeersRequest) (*PeersResult, er
 	if req.Peer != "" {
 		rows = keep(rows, func(r summary.PeerRow) bool { return strings.EqualFold(r.PeerHost, req.Peer) })
 	}
-	if asn != 0 {
-		rows = keep(rows, func(r summary.PeerRow) bool { return HasASN(r.ASNs, asn) })
-	}
+	rows = keep(rows, func(r summary.PeerRow) bool { return asn.matches(r.ASNs) })
 	tag, err := sortRows(peerSorter, rows, req.SortBy)
 	if err != nil {
 		return nil, err

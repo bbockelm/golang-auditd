@@ -13,20 +13,21 @@ import (
 
 // resolveASN reads the settings of the data network attributes are looked up in. bad names
 // settings whose values could not be used; note says what a setting turned off and why.
-func resolveASN(cfg *config.Config) (s asndata.Settings, bad []string, note string) {
+func resolveASN(cfg *config.Config) (s asndata.Settings, bad []string, note string) { //nolint:gocyclo // one knob after another
 	s.Files = strings.FieldsFunc(get(cfg, "AUDITD_ASN_FILES"), func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 	if len(s.Files) == 0 {
 		s.Files = nil
 	}
 	s.OrgFile = get(cfg, "AUDITD_ASN_ORG_FILE")
+	// HTCondor's booleans: true, false, yes, no, t, f, 1, 0, in any case.
 	boolean := func(key string, def bool) bool {
 		v := get(cfg, key)
 		switch strings.ToLower(v) {
 		case "":
 			return def
-		case "true", "yes", "1":
+		case "true", "yes", "t", "1":
 			return true
-		case "false", "no", "0":
+		case "false", "no", "f", "0":
 			return false
 		}
 		bad = append(bad, key+"="+v)
@@ -59,9 +60,12 @@ func resolveASN(cfg *config.Config) (s asndata.Settings, bad []string, note stri
 		}
 		if asn.CheckURL(v) != nil {
 			// A mirror that cannot be used does not become CAIDA's: a site with a mirror may
-			// not reach CAIDA, or may not want to.
+			// not reach CAIDA, or may not want to. What was downloaded before is still loaded.
 			bad = append(bad, u.key+"="+v)
-			return s, bad, "ASN data not downloaded: " + u.key + " is not an http or https URL of a directory"
+			s.NoFetch = true
+			note = "ASN data not downloaded: " + u.key + " is not an http or https URL of a directory; " +
+				"the files already in " + d.Dir + " are still loaded"
+			continue
 		}
 		*u.dst = v
 	}
@@ -81,8 +85,8 @@ func resolveASN(cfg *config.Config) (s asndata.Settings, bad []string, note stri
 		}
 	}
 	if err := d.Validate(); err != nil {
-		return s, bad, "ASN data not downloaded: " + err.Error()
+		return asndata.Settings{Files: s.Files, OrgFile: s.OrgFile}, bad, "ASN data not downloaded: " + err.Error()
 	}
 	s.Download = d
-	return s, bad, ""
+	return s, bad, note
 }

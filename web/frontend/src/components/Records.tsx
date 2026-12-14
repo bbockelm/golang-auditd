@@ -139,8 +139,8 @@ export function RecordTable({
                     )}
                     {str(r.PeerASNs) && (
                       <div className="text-xs">
-                        <EventsLink filter={{ asn: str(r.PeerASNs).split(',')[0] }} title="Records from this network">
-                          {networkLabel(str(r.PeerASNs), str(r.PeerASOrg), str(r.PeerASCountry))}
+                        <EventsLink filter={{ asn: str(r.PeerASNs) }} title="Records from this network">
+                          {networkLabel(str(r.PeerASNs), r.PeerASOrgs, r.PeerASCountries)}
                         </EventsLink>
                       </div>
                     )}

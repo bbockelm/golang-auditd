@@ -53,7 +53,7 @@ Commands:
         must all match: word, prefix*, "a phrase", -excluded
   peers [-since 24h] [-peer HOST] [-asn ASN]
         per peer host: records, failures, denials, identities, network
-  networks [-since 24h] [-asn ASN] [-org TEXT]
+  networks [-since 24h] [-asn ASN[,ASN...]] [-org TEXT]
         peer activity by the peers' networks: origin AS numbers, the
         organization and country holding them, peers
   openings [-since 24h] [-protocol P] [-peer HOST]
@@ -691,19 +691,22 @@ func printPeers(out io.Writer, r *query.PeersResult) error {
 	return err
 }
 
-// network is a peer's network as one column: "AS64496 Example Networks, Inc. (US)".
+// network is a peer's network as one column: "AS64497 Other GmbH (DE), AS64498 Quux (FR)".
 func network(n summary.Network) string {
 	if n.ASNs == "" {
 		return "-"
 	}
-	s := "AS" + strings.ReplaceAll(n.ASNs, ",", ",AS")
-	if n.ASOrg != "" {
-		s += " " + n.ASOrg
+	parts := strings.Split(n.ASNs, ",")
+	for i := range parts {
+		parts[i] = "AS" + parts[i]
+		if i < len(n.ASOrgs) && n.ASOrgs[i] != "" {
+			parts[i] += " " + n.ASOrgs[i]
+		}
+		if i < len(n.ASCountries) && n.ASCountries[i] != "" {
+			parts[i] += " (" + n.ASCountries[i] + ")"
+		}
 	}
-	if n.ASCountry != "" {
-		s += " (" + n.ASCountry + ")"
-	}
-	return s
+	return strings.Join(parts, ", ")
 }
 
 func printNetworks(out io.Writer, r *query.NetworksResult) error {

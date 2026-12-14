@@ -28,8 +28,9 @@ const MaxRecordLimit = 1000
 // EstablishedBy ("authentication" or "actor") keeps the records whose identity was established
 // that way. Identity compares as ClassAd strings do, ignoring case; with IdentityExact it must
 // match exactly, as an Identities row (grouped by the exact name) counts the records. ASN keeps
-// the records whose Peer that AS number originates, and ASOrg those whose Peer's network an
-// organization of that name holds, as auditd recorded them at ingest (PeerASNs, PeerASOrg).
+// the records whose Peer that AS number originates (or, given several separated by commas,
+// exactly those), and ASOrg those whose Peer's network an organization of that name (whole,
+// ignoring case) holds part of, as auditd recorded them at ingest (PeerASNs, PeerASOrgs).
 type EventsRequest struct {
 	Window
 	Type          string   `json:"type,omitempty"`
@@ -94,9 +95,9 @@ func eventsConstraint(req EventsRequest) ([]string, error) {
 		parts = append(parts, "("+oneOf(ingest.AttrCredKey, credKeys(c))+")")
 	}
 	eq(ingest.AttrOpeningProtocol, strings.ToLower(req.Protocol))
-	eq(ingest.AttrPeerASOrg, req.ASOrg)
-	asn, err := asnConstraint(req.ASN)
-	return append(parts, asn...), err
+	parts = append(parts, asOrgConstraint(req.ASOrg)...)
+	asn, err := parseASNFilter(req.ASN)
+	return append(parts, asn.constraint()...), err
 }
 
 // identityConstraint selects the records that name identity (any, when "") established as

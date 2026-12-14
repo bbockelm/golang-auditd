@@ -301,6 +301,10 @@ func (r *runner) apply(ctx context.Context, rows []*classad.ClassAd, before inge
 	if d := after.StreamChanges - before.StreamChanges; d > 0 {
 		r.metrics.StreamChanges.WithLabelValues(name).Add(float64(d))
 	}
+	if d := after.ForgedNetworkAttrs - before.ForgedNetworkAttrs; d > 0 {
+		r.log.Warn("audit records carried network attributes of their own; removed", "source", name,
+			"stream", after.StreamID, "seq", after.AppliedSeq(), "attributes", d, "total", after.ForgedNetworkAttrs)
+	}
 	return nil
 }
 

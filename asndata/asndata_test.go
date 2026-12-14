@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -180,8 +181,8 @@ func TestAdministratorFiles(t *testing.T) {
 	ad := classad.New()
 	ad.InsertAttrString("Peer", "192.0.2.1")
 	e.Enrich(ad)
-	if o, _ := ad.EvaluateAttrString(ingest.AttrPeerASOrg); o != "Example Org" {
-		t.Errorf("PeerASOrg %q", o)
+	if o := ingest.Names(ad, ingest.AttrPeerASOrgs); len(o) != 1 || o[0] != "Example Org" {
+		t.Errorf("PeerASOrgs %q", o)
 	}
 
 	// Changed: reloaded.
@@ -243,5 +244,50 @@ func TestDefaultDirAndSettings(t *testing.T) {
 	}
 	if !strings.Contains(Citation, "routeviews-prefix2as") || !strings.Contains(Citation, "as_organizations") {
 		t.Error("Citation names neither dataset")
+	}
+}
+
+// TestPreviousDownloadNamedAndNoFetch: a current download that does not load falls back to the
+// previous one, named by CAIDA's name for it; with NoFetch, what is on disk loads and nothing is
+// downloaded.
+func TestPreviousDownloadNamedAndNoFetch(t *testing.T) {
+	caida := asntest.NewCAIDA()
+	srv := httptest.NewServer(caida)
+	t.Cleanup(srv.Close)
+	dir := filepath.Join(t.TempDir(), DirName)
+	dl := asn.Config{Prefixes: true, Dir: dir, URLV4: srv.URL + "/v4", URLV6: srv.URL + "/v6"}
+	day := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	caida.Publish("v4", 1, "rv2-a.pfx2as.gz", asntest.Gzip(t, asntest.PrefixData("v4", 4, 64500)), day)
+	caida.Publish("v6", 1, "rv6-a.pfx2as.gz", asntest.Gzip(t, asntest.PrefixData("v6", 4, 64500)), day)
+	d := asn.NewDownloader(dl, asn.Options{Logger: slog.New(&logLines{})})
+	if err := d.Sync(context.Background(), asn.SyncOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	caida.Publish("v4", 2, "rv2-b.pfx2as.gz", asntest.Gzip(t, asntest.PrefixData("v4", 4, 64501)), day.Add(24*time.Hour))
+	if err := d.Sync(context.Background(), asn.SyncOptions{Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "pfx2as-v4.gz"), []byte("garbage\n"), day)
+	caida.Requests()
+
+	e := &ingest.ASNEnricher{}
+	s := New(e, Options{Logger: slog.New(&logLines{})})
+	s.Configure(Settings{Download: dl, NoFetch: true})
+	if got := peerASNs(e, "10.0.0.1"); got != "64500" {
+		t.Fatalf("PeerASNs %q", got)
+	}
+	if p := s.Status().PrefixData; !strings.HasPrefix(p, "rv2-a.pfx2as.gz@2026-11-01#") || !strings.Contains(p, ",rv6-a.pfx2as.gz@") {
+		t.Errorf("PrefixData %q; want the previous download by CAIDA's name", p)
+	}
+	if s.Status().Download != nil {
+		t.Error("a downloader with NoFetch")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); s.Run(ctx) }()
+	cancel()
+	<-done
+	if n := len(caida.Requests()); n != 0 {
+		t.Errorf("%d requests with NoFetch", n)
 	}
 }

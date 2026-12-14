@@ -12,8 +12,8 @@ github.com/PelicanPlatform/classad/dbrpc v0.54.1 h1:lsVwJloAgP7MGrE+9sfaDLXm/6rf
 github.com/PelicanPlatform/classad/dbrpc v0.54.1/go.mod h1:bfGobiMM3tPJVjm52f6+csfTRU6+8uKSK9Zh36ueGCc=
 github.com/RoaringBitmap/roaring/v2 v2.29.0 h1:jSjxqZEqiF9W5dHUFsemupb9bnLaQJwZVe5yMetbsZg=
 github.com/RoaringBitmap/roaring/v2 v2.29.0/go.mod h1:BZufmFbox589n3j5eOmyTaLSGXbRLc2LmQvjKjzSEGU=
-github.com/bbockelm/golang-ccb v0.8.2-0.20261214020657-3cda030a1d8d h1:v0RuyHpOFImSsElhll1m3lZotelzfDbqH6rvxNsm+TE=
-github.com/bbockelm/golang-ccb v0.8.2-0.20261214020657-3cda030a1d8d/go.mod h1:bb5MD43xRu+GglJ5w57bH9UN5NHeqsiNZ9jK7YIw3sk=
+github.com/bbockelm/golang-ccb v0.8.2-0.20261214024601-70e94ea97f72 h1:DI+IN2D2eJcAOLWW7M0dBuTlMfazBHqTxD8OF0E28MY=
+github.com/bbockelm/golang-ccb v0.8.2-0.20261214024601-70e94ea97f72/go.mod h1:bb5MD43xRu+GglJ5w57bH9UN5NHeqsiNZ9jK7YIw3sk=
 github.com/bbockelm/gosssd v0.0.4 h1:VfPc8eqINew99vwq3+si4FC+tpcauXrSntGmaii4zqY=
 github.com/bbockelm/gosssd v0.0.4/go.mod h1:Hz8jIcIkQnFmA/ekP2ZWpnPqmyIxftPPFsi+Y3wqRL0=
 github.com/beorn7/perks v1.0.1 h1:VlbKKnNfV8bJzeqoa4cOKqO6bYr3WgKZxO8Z16+hsOM=

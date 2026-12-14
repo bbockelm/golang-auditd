@@ -29,6 +29,9 @@ import (
 type Settings struct {
 	// Download is what auditd downloads, and where it keeps it.
 	Download asn.Config
+	// NoFetch loads the files Download keeps, but downloads nothing: for when a setting the
+	// downloads need cannot be used.
+	NoFetch bool
 	// Files are prefix-to-AS files of the administrator's (IPv4, IPv6, or both), loaded with the
 	// downloaded ones.
 	Files []string
@@ -41,13 +44,16 @@ type Settings struct {
 func (s Settings) Active() bool { return s.Download.Active() || len(s.Files) > 0 || s.OrgFile != "" }
 
 func (s Settings) equal(o Settings) bool {
-	return s.Download == o.Download && slices.Equal(s.Files, o.Files) && s.OrgFile == o.OrgFile
+	return s.Download == o.Download && s.NoFetch == o.NoFetch && slices.Equal(s.Files, o.Files) && s.OrgFile == o.OrgFile
 }
 
 // Describe says where the data comes from, for a log line.
 func (s Settings) Describe() string {
 	var parts []string
-	if s.Download.Active() {
+	switch {
+	case s.Download.Active() && s.NoFetch:
+		parts = append(parts, "the files already downloaded into "+s.Download.Dir+", not downloading")
+	case s.Download.Active():
 		parts = append(parts, s.Download.Describe())
 	}
 	if len(s.Files) > 0 {
@@ -117,8 +123,12 @@ func (s *Service) Configure(cfg Settings) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	changed := !cfg.equal(s.cfg)
-	if changed && cfg.Download != s.cfg.Download {
-		s.restartDownloadsLocked(cfg.Download)
+	if changed && (cfg.Download != s.cfg.Download || cfg.NoFetch != s.cfg.NoFetch) {
+		d := cfg.Download
+		if cfg.NoFetch {
+			d = asn.Config{}
+		}
+		s.restartDownloadsLocked(d)
 	}
 	if changed {
 		s.log.Info("ASN data: " + cfg.Describe())
@@ -360,26 +370,26 @@ func (s *Service) dataID(t *asn.Table, installed map[string]asn.FileStatus) stri
 	}
 	var ids []string
 	for _, f := range t.Info().Files {
-		var match asn.FileStatus
-		for _, ds := range []string{asn.DatasetV4, asn.DatasetV6} {
-			if fs, ok := installed[ds]; ok && fs.SHA256 == f.SHA256 {
-				match = fs
-			}
-		}
-		ids = append(ids, fileID(f, match))
+		ids = append(ids, fileID(f, installed[asn.DatasetV4], installed[asn.DatasetV6]))
 	}
 	return strings.Join(ids, ",")
 }
 
-// fileID names a loaded file: by the name and date its download recorded, when it is that
-// download (by SHA-256); else by its own name and modification time.
-func fileID(f asn.File, dl asn.FileStatus) string {
-	if dl.SHA256 != "" && dl.SHA256 == f.SHA256 {
-		made := dl.Generated
-		if made.IsZero() {
-			made = f.ModTime
+// fileID names a loaded file: by the name and date its download recorded, when it is one of the
+// downloads given or the previous copy of one (by SHA-256); else by its own name and
+// modification time.
+func fileID(f asn.File, downloads ...asn.FileStatus) string {
+	for _, dl := range downloads {
+		for _, c := range []*asn.FileStatus{&dl, dl.Previous} {
+			if c == nil || c.SHA256 == "" || c.SHA256 != f.SHA256 {
+				continue
+			}
+			made := c.Generated
+			if made.IsZero() {
+				made = f.ModTime
+			}
+			return ingest.DatasetID(c.Source, made, f.SHA256)
 		}
-		return ingest.DatasetID(dl.Source, made, f.SHA256)
 	}
 	return ingest.DatasetID(filepath.Base(f.Path), f.ModTime, f.SHA256)
 }

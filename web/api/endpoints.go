@@ -143,8 +143,8 @@ var Endpoints = []Endpoint{
 			"(authentication or actor), peer, actor, onBehalfOf, "+
 			"session (a SessionRef), credential (a jti, "+
 			"certificate fingerprint or CredKey), protocol (the protocol of a failed handshake's opening bytes), "+
-			"asn (an AS number, AS64496 or 64496, originating the peer's address), asOrg (the name of the "+
-			"organization holding the peer's network, whole) and text (a full-text query, as search takes it). Each record "+
+			"asn (an AS number, AS64496 or 64496, originating the peer's address; several, comma separated: "+
+			"exactly that set), asOrg (the whole name of an organization holding part of the peer's network) and text (a full-text query, as search takes it). Each record "+
 			"carries the attributes a listing shows; the record tool returns one whole, by its source, streamId "+
 			"and seq (or checkKey). Reads raw records only, so the window reaches back as far as the raw archive "+
 			"does.", query.MaxRecordLimit)+timeOrderNote+basisNote,
@@ -158,17 +158,17 @@ var Endpoints = []Endpoint{
 		"Per peer host: records, failures, denials, first and last seen, counts by type, outcome and reason, "+
 			"failed handshakes by opening protocol, and the identities seen from it; most failures and denials "+
 			"first. Failures, denials and counts include events a source's rate limit counted without recording "+
-			"them (rateLimited); and the peer's network (asns, asOrg, asCountry) as its latest record named it. asn "+
-			"keeps the peers one of whose origin AS numbers it is."+sortNote+windowNote+basisNote,
+			"them (rateLimited); and the peer's network (asns, asOrgs, asCountries) as its latest record named it. asn "+
+			"keeps the peers one of whose origin AS numbers it is (several, comma separated: exactly that set)."+sortNote+windowNote+basisNote,
 		nil, Querier.Peers),
 	endpoint("networks", "networks", "Networks",
 		"Peer activity grouped by the peers' networks: the AS numbers originating their addresses (asns, "+
 			"ascending, comma separated; several when a prefix has several origins), with the organization "+
-			"and country holding them (asOrg, asCountry). Each row adds up its peers' records, failures, "+
+			"and country holding each, in the same order (asOrgs, asCountries). Each row adds up its peers' records, failures, "+
 			"denials, first and last, and lists the peers. auditd records a peer's network when it stores a "+
 			"record, from the RouteViews prefix-to-AS and CAIDA AS Organizations data then loaded; a peer whose "+
-			"records were stored without that data is in the row with no asns. asn (AS64496 or 64496) and asOrg "+
-			"(part of the organization's name) narrow it."+sortNote+windowNote+basisNote,
+			"records were stored without that data is in the row with no asns. asn (AS64496 or 64496; several, "+
+			"comma separated: exactly that set) and asOrg (part of an organization's name) narrow it."+sortNote+windowNote+basisNote,
 		nil, Querier.Networks),
 	endpoint("openings", "openings", "Connection openings",
 		"Failed handshakes of clients that did not speak CEDAR, by the protocol of the first bytes they sent "+

@@ -161,8 +161,10 @@ export interface CredentialsResult extends PageInfo {
  * recorded them when it stored the records. */
 export interface Network {
   asns?: string;
-  asOrg?: string;
-  asCountry?: string;
+  /** asOrgs and asCountries hold each AS number's organization and its country, in the order of
+   * asns ('' where not known). */
+  asOrgs?: string[] | null;
+  asCountries?: string[] | null;
 }
 
 export interface PeerRow extends Totals, Network {

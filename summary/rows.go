@@ -176,25 +176,34 @@ type PeerRow struct {
 	// Openings counts the peer's failed handshakes by the protocol of their opening bytes.
 	Openings []OpeningCount `classad:"Openings,omitempty" json:"openings,omitempty"`
 	// Network is the peer's network as its latest enriched record of the period names it (its
-	// PeerASNs, PeerASOrg and PeerASCountry); empty when no record was enriched.
+	// PeerASNs, PeerASOrgs and PeerASCountries); empty when no record was enriched.
 	Network
 }
 
 // Network is a peer's origin AS numbers (ingest's PeerASNs: ascending, comma separated), and the
-// organizations and countries holding them.
+// organization holding each and its country (lists in the same order; "" where not known; absent
+// when no organization data named any).
 type Network struct {
-	ASNs      string `classad:"ASNs,omitempty" json:"asns,omitempty"`
-	ASOrg     string `classad:"ASOrg,omitempty" json:"asOrg,omitempty"`
-	ASCountry string `classad:"ASCountry,omitempty" json:"asCountry,omitempty"`
+	ASNs        string   `classad:"ASNs,omitempty" json:"asns,omitempty"`
+	ASOrgs      []string `classad:"ASOrgs,omitempty" json:"asOrgs,omitempty"`
+	ASCountries []string `classad:"ASCountries,omitempty" json:"asCountries,omitempty"`
 	// Seen is the event time (Unix nanoseconds) of the latest record naming it.
 	Seen int64 `classad:"NetworkSeen,omitempty" json:"-"`
 }
 
-// newer keeps o when it was seen later.
-func (n *Network) newer(o Network) {
-	if o.ASNs != "" && o.Seen >= n.Seen {
+// Newer keeps o when it was seen later. Of two seen at the same time, the one whose ASNs, then
+// organizations, then countries sort later is kept, whatever the order they come in.
+func (n *Network) Newer(o Network) {
+	if o.ASNs == "" {
+		return
+	}
+	if n.ASNs == "" || o.Seen > n.Seen || (o.Seen == n.Seen && o.key() > n.key()) {
 		*n = o
 	}
+}
+
+func (n Network) key() string {
+	return n.ASNs + "\x1f" + strings.Join(n.ASOrgs, "\x1e") + "\x1f" + strings.Join(n.ASCountries, "\x1e")
 }
 
 // IdentityRow is one row of audit_identity_daily: the records on one day that name one identity,

@@ -41,8 +41,12 @@ func TestASNSettings(t *testing.T) {
 			asndata.Settings{Download: asn.Config{Prefixes: true, Orgs: true, Dir: dir}}, 2, ""},
 		{"not a boolean", spool + "AUDITD_ASN_DOWNLOAD = sometimes\n",
 			asndata.Settings{Download: asn.Config{Prefixes: true, Orgs: true, Dir: dir}}, 1, ""},
-		{"a mirror that cannot be used turns the download off", spool + "AUDITD_ASN_URL_V4 = ftp://m.example/v4\n",
-			asndata.Settings{}, 1, "AUDITD_ASN_URL_V4"},
+		{"a mirror that cannot be used stops the download, not the loading", spool + "AUDITD_ASN_URL_V4 = ftp://m.example/v4\n",
+			asndata.Settings{Download: asn.Config{Prefixes: true, Orgs: true, Dir: dir}, NoFetch: true}, 1, "still loaded"},
+		{"HTCondor booleans", spool + "AUDITD_ASN_DOWNLOAD = T\nAUDITD_ASN_ORG_DOWNLOAD = f\n",
+			asndata.Settings{Download: asn.Config{Prefixes: true, Dir: dir}}, 0, ""},
+		{"HTCondor booleans, other case", spool + "AUDITD_ASN_DOWNLOAD = FALSE\nAUDITD_ASN_ORG_DOWNLOAD = Yes\n",
+			asndata.Settings{Download: asn.Config{Orgs: true, Dir: dir}}, 0, ""},
 		{"a relative directory", "AUDITD_ASN_DIR = asn\n", asndata.Settings{}, 0, "absolute directory"},
 	} {
 		got, bad, note := resolveASN(cfgOf(t, c.cfg))

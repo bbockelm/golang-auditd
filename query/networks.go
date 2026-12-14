@@ -13,7 +13,8 @@ import (
 
 // NetworksRequest asks for peer activity grouped by the peers' networks: their origin AS numbers
 // as auditd recorded them at ingest. ASN keeps the networks one of whose AS numbers it is
-// ("AS64496" or "64496"); ASOrg those whose organization name contains the text (ignoring case).
+// ("AS64496" or "64496"), or, given several separated by commas, the network of exactly those;
+// ASOrg those an organization whose name contains the text (ignoring case) holds part of.
 type NetworksRequest struct {
 	Window
 	ASN   string `json:"asn,omitempty"`
@@ -40,16 +41,52 @@ type NetworksResult struct {
 	PageInfo
 }
 
+// asnFilter is an asn parameter: one AS number (any network it originates part of), or several
+// (the network of exactly those).
+type asnFilter struct {
+	set []uint32
+}
+
+func parseASNFilter(s string) (asnFilter, error) {
+	if strings.TrimSpace(s) == "" {
+		return asnFilter{}, nil
+	}
+	set, err := ingest.ParseASNs(s)
+	if err != nil {
+		return asnFilter{}, invalid("asn: %v", err)
+	}
+	return asnFilter{set: set}, nil
+}
+
+// matches reports whether an ASNs attribute passes the filter.
+func (f asnFilter) matches(asns string) bool {
+	switch len(f.set) {
+	case 0:
+		return true
+	case 1:
+		return HasASN(asns, f.set[0])
+	}
+	return asns == ingest.FormatASNs(f.set)
+}
+
+// constraint selects the records whose Peer passes the filter.
+func (f asnFilter) constraint() []string {
+	switch len(f.set) {
+	case 0:
+		return nil
+	case 1:
+		return []string{"stringListMember(" + store.StringLit(strconv.FormatUint(uint64(f.set[0]), 10)) + ", " +
+			ingest.AttrPeerASNs + ", \",\")"}
+	}
+	return []string{ingest.AttrPeerASNs + " == " + store.StringLit(ingest.FormatASNs(f.set))}
+}
+
 // Networks groups the peer hosts' activity (as Peers counts it) by their origin AS numbers, with
-// the organization and country holding them.
+// the organization and country holding each.
 func (q *Querier) Networks(ctx context.Context, req NetworksRequest) (*NetworksResult, error) {
-	var asn uint32
-	if s := strings.TrimSpace(req.ASN); s != "" {
-		n, err := ingest.ParseASN(s)
-		if err != nil {
-			return nil, invalid("asn: %v", err)
-		}
-		asn = n
+	asn, err := parseASNFilter(req.ASN)
+	if err != nil {
+		return nil, err
 	}
 	b, w, err := q.plan(req.Window, store.TablePeerDaily)
 	if err != nil {
@@ -68,7 +105,8 @@ func (q *Querier) Networks(ctx context.Context, req NetworksRequest) (*NetworksR
 	rows := groupNetworks(peers)
 	org := strings.ToLower(strings.TrimSpace(req.ASOrg))
 	rows = keep(rows, func(r NetworkRow) bool {
-		return (asn == 0 || HasASN(r.ASNs, asn)) && (org == "" || strings.Contains(strings.ToLower(r.ASOrg), org))
+		return asn.matches(r.ASNs) &&
+			(org == "" || slices.ContainsFunc(r.ASOrgs, func(o string) bool { return strings.Contains(strings.ToLower(o), org) }))
 	})
 	tag, err := sortRows(networkSorter, rows, req.SortBy)
 	if err != nil {
@@ -82,7 +120,8 @@ func (q *Querier) Networks(ctx context.Context, req NetworksRequest) (*NetworksR
 	return res, err
 }
 
-// groupNetworks adds up peer rows by their ASNs.
+// groupNetworks adds up peer rows by their ASNs. A network's organizations and countries are as
+// its latest peer saw them.
 func groupNetworks(peers []summary.PeerRow) []NetworkRow {
 	idx := map[string]int{}
 	var out []NetworkRow
@@ -91,13 +130,10 @@ func groupNetworks(peers []summary.PeerRow) []NetworkRow {
 		if !ok {
 			i = len(out)
 			idx[p.ASNs] = i
-			out = append(out, NetworkRow{Network: summary.Network{ASNs: p.ASNs}})
+			out = append(out, NetworkRow{})
 		}
 		r := &out[i]
-		// The organization and country as the latest peer saw them.
-		if p.Seen >= r.Seen {
-			r.Network = p.Network
-		}
+		r.Newer(p.Network)
 		r.Records += p.Records
 		r.Failures += p.Failures
 		r.Denials += p.Denials
@@ -125,8 +161,8 @@ var networkSorter = sorter[NetworkRow]{
 	keys: append([]sortKey[NetworkRow]{
 		byTrouble(networkTotals),
 		byText("asns", func(r NetworkRow) string { return r.ASNs }),
-		byText("asOrg", func(r NetworkRow) string { return r.ASOrg }),
-		byText("asCountry", func(r NetworkRow) string { return r.ASCountry }),
+		byText("asOrgs", func(r NetworkRow) string { return strings.Join(r.ASOrgs, ", ") }),
+		byText("asCountries", func(r NetworkRow) string { return strings.Join(r.ASCountries, ", ") }),
 		byCount("peers", func(r NetworkRow) int64 { return int64(r.PeerCount) }),
 	}, totalsKeys(networkTotals)...),
 	tie: func(a, b NetworkRow) int { return strings.Compare(a.ASNs, b.ASNs) },
@@ -135,17 +171,12 @@ var networkSorter = sorter[NetworkRow]{
 // SortKeys are the columns a NetworksRequest sorts by, its default first.
 func (NetworksRequest) SortKeys() []string { return networkSorter.Keys() }
 
-// asnConstraint selects the records whose Peer one of the AS numbers in s originates ("AS64496"
-// or "64496").
-func asnConstraint(s string) ([]string, error) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return nil, nil
+// asOrgConstraint selects the records whose Peer's network an organization of this name holds
+// (whole, ignoring case) part of.
+func asOrgConstraint(s string) []string {
+	if s = strings.TrimSpace(s); s == "" {
+		return nil
 	}
-	n, err := ingest.ParseASN(s)
-	if err != nil {
-		return nil, invalid("asn: %v", err)
-	}
-	return []string{"stringListMember(" + store.StringLit(strconv.FormatUint(uint64(n), 10)) + ", " +
-		ingest.AttrPeerASNs + ", \",\")"}, nil
+	return []string{"stringListIMember(" + store.StringLit(ingest.EncodeNames([]string{s})) + ", " +
+		ingest.AttrPeerASOrgs + ", \";\")"}
 }

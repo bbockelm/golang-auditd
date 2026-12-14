@@ -49,7 +49,7 @@ func TestCursorRoundTrip(t *testing.T) {
 		StreamID: "stream-1", NextSeq: 42, PrevHash: "ab12", RotationSeq: 3, ExpectStart: 3,
 		FileFirstSeq: 40, FileHash: fileHash, HeadSeq: 50, OldestSeq: 7,
 		LastRecordTime: 1_800_000_000 * int64(time.Second),
-		Records:        41, Gaps: 1, GapRecords: 2, ChainBreaks: 3, StreamChanges: 4,
+		Records:        41, Gaps: 1, GapRecords: 2, ChainBreaks: 3, StreamChanges: 4, ForgedNetworkAttrs: 5,
 	}
 	row := classad.New()
 	row.InsertAttrString(ingest.AttrSource, "SCHEDD/ap1")

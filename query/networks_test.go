@@ -70,7 +70,8 @@ func TestNetworks(t *testing.T) {
 		t.Fatalf("%d networks: %+v", len(rows), rows)
 	}
 	// Most failures and denials first: AS64496's two peers.
-	if r := rows[0]; r.ASNs != "64496" || r.ASOrg != "Example Networks" || r.ASCountry != "US" || r.PeerCount != 2 ||
+	if r := rows[0]; r.ASNs != "64496" || !reflect.DeepEqual(r.ASOrgs, []string{"Example Networks"}) ||
+		!reflect.DeepEqual(r.ASCountries, []string{"US"}) || r.PeerCount != 2 ||
 		r.Failures != 8 || r.Records != 8 || strings.Join(r.Peers.List, ",") != "192.0.2.1,192.0.2.2" {
 		t.Errorf("first %+v", r)
 	}
@@ -78,10 +79,10 @@ func TestNetworks(t *testing.T) {
 	for _, r := range rows {
 		byASNs[r.ASNs] = r
 	}
-	if r := byASNs["64497,64498"]; r.ASOrg != "Other GmbH" || r.Denials != 4 || r.PeerCount != 1 {
+	if r := byASNs["64497,64498"]; !reflect.DeepEqual(r.ASOrgs, []string{"Other GmbH", "Other GmbH"}) || r.Denials != 4 || r.PeerCount != 1 {
 		t.Errorf("several origins %+v", r)
 	}
-	if r := byASNs["64499"]; r.ASOrg != "" || r.Records != 4 {
+	if r := byASNs["64499"]; r.ASOrgs != nil || r.Records != 4 {
 		t.Errorf("no organization %+v", r)
 	}
 	if r := byASNs[""]; r.Failures != 4 || r.Peers.List[0] != "198.51.100.7" {
@@ -94,6 +95,8 @@ func TestNetworks(t *testing.T) {
 	}{
 		{NetworksRequest{ASN: "AS64498"}, []string{"64497,64498"}},
 		{NetworksRequest{ASN: "6449"}, nil},
+		{NetworksRequest{ASN: "64498,AS64497"}, []string{"64497,64498"}}, // a set: exactly those
+		{NetworksRequest{ASN: "64496,64497"}, nil},
 		{NetworksRequest{ASOrg: "other"}, []string{"64497,64498"}},
 		{NetworksRequest{ASOrg: "networks", ASN: "64496"}, []string{"64496"}},
 		{NetworksRequest{SortBy: SortBy{Sort: "asns", Order: "asc"}}, []string{"64496", "64497,64498", "64499", ""}},
@@ -128,6 +131,8 @@ func TestASNFilters(t *testing.T) {
 		{EventsRequest{ASN: "AS64497"}, 1},
 		{EventsRequest{ASN: "as64498"}, 1},
 		{EventsRequest{ASN: "6449"}, 0},
+		{EventsRequest{ASN: "64498,64497"}, 1},
+		{EventsRequest{ASN: "64497,64499"}, 0},
 		{EventsRequest{ASOrg: "other gmbh"}, 1},
 		{EventsRequest{ASOrg: "Other"}, 0}, // the whole name
 		{EventsRequest{ASN: "64496", Type: "authz."}, 0},
@@ -141,7 +146,7 @@ func TestASNFilters(t *testing.T) {
 			t.Errorf("%+v: %d records, want %d", c.req, len(res.Records), c.want)
 		}
 		for _, r := range res.Records {
-			if r[ingest.AttrPeerASNs] == nil {
+			if r[ingest.AttrPeerASNs] == nil || r[ingest.AttrPeerASOrgs] == nil {
 				t.Errorf("%+v: a listed record without PeerASNs: %v", c.req, r)
 			}
 		}
@@ -154,7 +159,7 @@ func TestASNFilters(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(res.Rows) != 2 || res.Rows[0].ASNs != "64496" || res.Rows[0].ASOrg != "Example Networks" {
+		if len(res.Rows) != 2 || res.Rows[0].ASNs != "64496" || !reflect.DeepEqual(res.Rows[0].ASOrgs, []string{"Example Networks"}) {
 			t.Errorf("%s: peers of AS64496 %+v", mode, res.Rows)
 		}
 	}
@@ -163,5 +168,72 @@ func TestASNFilters(t *testing.T) {
 	}
 	if !HasASN("64497,64498", 64498) || HasASN("64497,64498", 6449) || HasASN("", 1) {
 		t.Error("HasASN")
+	}
+}
+
+// orgFix stores three peers' records: 192.0.2.1 (AS64496, whose holder's name has quotes),
+// 192.0.2.200 (AS64497 and AS64498, held by two organizations, one with "; " in its name) and
+// 203.0.113.5 (AS64497 alone).
+func orgFix(t *testing.T) *Querier {
+	t.Helper()
+	pt, err := asn.ParseTable([]string{"p"}, []io.Reader{strings.NewReader(
+		"192.0.2.0\t25\t64496\n192.0.2.128\t25\t64497_64498\n203.0.113.0\t24\t64497\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ot, err := asn.ParseOrgTable("o", strings.NewReader("# format: aut|org_id\n64496|EX\n64497|OT\n64498|Q\n"+
+		"# format: org_id|org_name|country\nEX|ACME \"Net\" Co|US\nOT|Other GmbH|DE\nQ|Quux; Ltd|FR\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &ingest.ASNEnricher{}
+	e.Set(&ingest.ASNData{Prefixes: pt, PrefixData: "p", Orgs: ot, OrgData: "o"})
+	f := newQFix(t)
+	at := qday.Add(time.Hour)
+	for i, peer := range []string{"<192.0.2.1:1>", "<192.0.2.200:1>", "<203.0.113.5:1>"} {
+		f.addWith(at.Add(time.Duration(i)*time.Minute), map[string]string{audit.AttrType: KindHandshake,
+			audit.AttrOutcome: "failure", audit.AttrPeer: peer}, func(ad *classad.ClassAd) { e.Enrich(ad) })
+	}
+	now := qday.Add(2 * time.Hour)
+	return &Querier{DB: f.c, Now: func() time.Time { return now }}
+}
+
+// TestASOrgNames: organization names with quotes or "; " are stored whole and aligned with
+// their AS numbers; the events filter finds a record by any one organization of its peer's
+// network, and agrees with networks.
+func TestASOrgNames(t *testing.T) {
+	q := orgFix(t)
+	ctx := context.Background()
+	res, err := q.Events(ctx, EventsRequest{Window: Window{Since: qday}, ASOrg: `ACME "Net" Co`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Records) != 1 || res.Records[0][ingest.AttrPeerASOrgs] != `ACME "Net" Co` {
+		t.Errorf("asOrg with quotes: %v", res.Records)
+	}
+	for _, org := range []string{"Other GmbH", "Quux; Ltd", "quux; ltd"} {
+		ev, err := q.Events(ctx, EventsRequest{Window: Window{Since: qday}, ASOrg: org})
+		if err != nil {
+			t.Fatal(err)
+		}
+		nw, err := q.Networks(ctx, NetworksRequest{Window: Window{Since: qday, Mode: ModeRaw}, ASOrg: org})
+		if err != nil {
+			t.Fatal(err)
+		}
+		peers := 0
+		for _, r := range nw.Networks {
+			peers += r.PeerCount
+		}
+		if len(ev.Records) != peers || peers == 0 {
+			t.Errorf("%s: events finds %d records, networks %d peers (each peer has one record)", org, len(ev.Records), peers)
+		}
+	}
+	nw, err := q.Networks(ctx, NetworksRequest{Window: Window{Since: qday, Mode: ModeRaw}, ASN: "64497,64498"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nw.Networks) != 1 || !reflect.DeepEqual(nw.Networks[0].ASOrgs, []string{"Other GmbH", "Quux; Ltd"}) ||
+		!reflect.DeepEqual(nw.Networks[0].ASCountries, []string{"DE", "FR"}) {
+		t.Errorf("the two-organization network: %+v", nw.Networks)
 	}
 }

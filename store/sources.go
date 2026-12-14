@@ -63,6 +63,9 @@ const (
 	AttrQueueDropped = "QueueDropped"
 	AttrWriteLost    = "WriteLost"
 	AttrRateLimited  = "RateLimited"
+	// AttrForgedNetworkAttrs counts the network attributes the source's records carried
+	// themselves, which auditd removed.
+	AttrForgedNetworkAttrs = "ForgedNetworkAttrs"
 )
 
 // PutCursor writes st into a source row.
@@ -94,6 +97,7 @@ func PutCursor(ad *classad.ClassAd, st ingest.State) {
 	ad.InsertAttr(AttrQueueDropped, st.QueueDropped)
 	ad.InsertAttr(AttrWriteLost, st.WriteLost)
 	ad.InsertAttr(AttrRateLimited, st.RateLimited)
+	ad.InsertAttr(AttrForgedNetworkAttrs, st.ForgedNetworkAttrs)
 }
 
 // CursorFromRow reads the cursor PutCursor wrote. A row without one gives the zero State: the
@@ -128,5 +132,6 @@ func CursorFromRow(ad *classad.ClassAd) ingest.State {
 	st.QueueDropped = num(AttrQueueDropped)
 	st.WriteLost = num(AttrWriteLost)
 	st.RateLimited = num(AttrRateLimited)
+	st.ForgedNetworkAttrs = num(AttrForgedNetworkAttrs)
 	return st
 }

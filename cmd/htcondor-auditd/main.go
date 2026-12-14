@@ -192,6 +192,14 @@ func (m *manager) apply(cfg *config.Config) error {
 		if note != "" {
 			m.log.Warn(note)
 		}
+		if as.Download.Active() {
+			if entry, exposed := asndata.PreenExposed(cfg.Get, as.Download.Dir); exposed {
+				// A packaged configuration names it, but an upgrade keeps an administrator's
+				// edited copy as it was.
+				m.log.Warn("condor_preen will remove the ASN download directory from SPOOL; add it to VALID_SPOOL_FILES",
+					"path", as.Download.Dir, "config", "VALID_SPOOL_FILES = $(VALID_SPOOL_FILES) "+entry)
+			}
+		}
 		m.asn.Configure(as)
 	}
 
