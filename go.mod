@@ -8,19 +8,19 @@ require (
 	github.com/PelicanPlatform/classad/collections v0.54.1
 	github.com/PelicanPlatform/classad/db v0.54.1
 	github.com/PelicanPlatform/classad/dbrpc v0.54.1
-	github.com/bbockelm/golang-ccb v0.8.2-0.20261214024601-70e94ea97f72
+	github.com/bbockelm/golang-ccb/asn v0.0.0-20261214025531-f4f45a2b8eba
 	github.com/coreos/go-oidc/v3 v3.17.0
 	github.com/go-jose/go-jose/v4 v4.1.3
 	github.com/google/jsonschema-go v0.4.3
-	github.com/htcondor/cedar v0.7.26
-	github.com/htcondor/golang-htcondor v0.32.0
+	github.com/htcondor/cedar v0.7.24
+	github.com/htcondor/golang-htcondor v0.31.0
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 	golang.org/x/crypto v0.60.0
-	golang.org/x/net v0.64.0
+	golang.org/x/net v0.63.0
 	golang.org/x/oauth2 v0.38.0
-	golang.org/x/time v0.16.0
+	golang.org/x/time v0.15.0
 )
 
 require (
@@ -62,7 +62,7 @@ require (
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 	modernc.org/libc v1.74.3 // indirect
