@@ -51,6 +51,12 @@ contents:
     file_info:
       mode: 0644
 
+  - src: examples/honeypot-export-policy.yaml
+    dst: /usr/share/doc/htcondor-auditd/examples/honeypot-export-policy.yaml
+    type: doc
+    file_info:
+      mode: 0644
+
   - src: LICENSE
     dst: /usr/share/licenses/htcondor-auditd/LICENSE
     type: license

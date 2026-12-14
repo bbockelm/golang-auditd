@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/user"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"github.com/htcondor/golang-htcondor/logging"
 
 	"github.com/bbockelm/golang-auditd/dbconn"
+	"github.com/bbockelm/golang-auditd/export"
 	"github.com/bbockelm/golang-auditd/ingest"
 	"github.com/bbockelm/golang-auditd/query"
 	"github.com/bbockelm/golang-auditd/store"
@@ -76,6 +78,19 @@ Commands:
   text-indexes [-add]
         the audit archive's text indexes; -add adds the missing ones (needs
         ADMINISTRATOR at the HTCondorDB)
+  export -recipient LABEL -policy FILE -out DIR [-since 24h] [-until 0]
+         [-asn FILE]... [-dry-run]
+        a de-identified snapshot of the records a policy selects, for someone
+        outside the site: records.jsonl, manifest.json and REVIEW.txt in DIR.
+        -asn adds ip2asn datasets (TSV, or .gz) to enrich addresses with.
+        -dry-run writes REVIEW.txt only, and no table. Stores the export and
+        its pseudonyms in the HTCondorDB (needs WRITE, and ownership of the
+        export tables)
+  reidentify -export ID [-reason TEXT] PSEUDONYM...
+        the values an export's pseudonyms stand for. Each lookup is recorded
+        before it is answered
+  exports
+        the exports made, newest first
 
 -db defaults to AUDITD_HTCONDORDB, else the local HTCondorDB (HTCONDORDB_ADDRESS_FILE,
 $(LOG)/.htcondordb_address or HTCONDORDB_HOST). Reading needs READ at the HTCondorDB.
@@ -88,13 +103,28 @@ for the CEDAR handshake), and -debug logs everything.
 type dbClient interface {
 	query.Reader
 	store.TextIndexDB
+	export.DB
 }
+
+// identified is a client that knows the identity the HTCondorDB authenticated it as.
+type identified interface {
+	Identity() string
+}
+
+// authedClient is a dbClient and the identity it authenticated as.
+type authedClient struct {
+	dbClient
+	identity string
+}
+
+func (a authedClient) Identity() string { return a.identity }
 
 // options are the global settings a command runs with.
 type options struct {
 	json      bool
 	rawMaxAge time.Duration
 	now       time.Time
+	osUser    string
 }
 
 func main() {
@@ -132,6 +162,9 @@ func run(args []string, out io.Writer) error {
 		explicit = v
 	}
 	opts := options{json: *asJSON, now: time.Now()}
+	if u, err := user.Current(); err == nil {
+		opts.osUser = u.Username
+	}
 	if v, _ := cfg.Get("AUDITD_MAX_AGE"); strings.TrimSpace(v) != "" {
 		if d, ok := parseAge(v); ok {
 			opts.rawMaxAge = d
@@ -144,11 +177,11 @@ func run(args []string, out io.Writer) error {
 		if err != nil {
 			return nil, nil, err
 		}
-		c, closeFn, err := dbconn.Dial(ctx, cfg, addr, *token)
+		c, closeFn, identity, err := dbconn.DialIdentity(ctx, cfg, addr, *token)
 		if err != nil {
 			return nil, nil, err
 		}
-		return c, closeFn, nil
+		return authedClient{dbClient: c, identity: identity}, closeFn, nil
 	}
 	return dispatch(ctx, fs.Arg(0), fs.Args()[1:], connect, out, opts)
 }
@@ -272,7 +305,7 @@ func (c *cmdFlags) page() query.Page { return query.Page{Limit: *c.limit, Cursor
 
 // commands lists the command names, for the unknown-command error.
 var commands = []string{"failed-auth", "session", "credential", "sources", "search", "peers", "openings", "identities", "actors",
-	"resumed-elsewhere", "versions", "coverage", "changes", "text-indexes"}
+	"resumed-elsewhere", "versions", "coverage", "changes", "text-indexes", "export", "reidentify", "exports"}
 
 // call is one command's parsed invocation.
 type call struct {
@@ -282,6 +315,7 @@ type call struct {
 	w    query.Window
 	page query.Page
 	now  time.Time
+	who  export.Who
 }
 
 // runner runs a command and returns its result and how to print it as text.
@@ -415,6 +449,14 @@ var commandTable = map[string]command{
 			return result(r, err, printChanges)
 		}, nil
 	}},
+	"export":     {setup: exportCommand},
+	"reidentify": {minArgs: 1, maxArgs: -1, setup: reidentifyCommand},
+	"exports": {setup: func(*flag.FlagSet) (runner, func() error) {
+		return func(ctx context.Context, c call) (any, func(io.Writer) error, error) {
+			r, err := export.ListExports(ctx, c.db)
+			return result(r, err, printExports)
+		}, nil
+	}},
 	"text-indexes": {setup: func(fs *flag.FlagSet) (runner, func() error) {
 		add := fs.Bool("add", false, "add the missing text indexes")
 		return func(ctx context.Context, c call) (any, func(io.Writer) error, error) {
@@ -448,7 +490,7 @@ func dispatch(ctx context.Context, cmd string, args []string, connect func() (db
 			return err
 		}
 	}
-	c := call{pos: pos, now: o.now}
+	c := call{pos: pos, now: o.now, who: export.Who{OSUser: o.osUser}}
 	if spec.window {
 		if c.w, err = f.windowAt(o.now); err != nil {
 			return err
@@ -463,6 +505,9 @@ func dispatch(ctx context.Context, cmd string, args []string, connect func() (db
 	}
 	defer done()
 	c.db = db
+	if id, ok := db.(identified); ok {
+		c.who.Identity = id.Identity()
+	}
 	c.q = &query.Querier{DB: db, RawMaxAge: o.rawMaxAge, Now: func() time.Time { return o.now }}
 	res, text, err := run(ctx, c)
 	if err != nil {

@@ -33,6 +33,12 @@ const (
 	// The collector inventory (package inventory).
 	TableInventory        = "inventory"         // mutable: one row per daemon
 	TableInventoryChanges = "inventory_changes" // archive: appear, disappear, version and OS changes
+
+	// Snapshot exports (package export), written by htcondor-audit-query, not by auditd. All
+	// archives: rows are only ever appended.
+	TableExports                 = "audit_exports"                  // one row per export
+	TableExportPseudonyms        = "audit_export_pseudonyms"        // one row per pseudonym an export issued
+	TableExportReidentifications = "audit_export_reidentifications" // one row per re-identification lookup
 )
 
 // Tables are the tables auditd writes. The HTCondorDB should make auditd their only writer, with
@@ -40,6 +46,12 @@ const (
 func Tables() []string {
 	return []string{TableAudit, TableSources, TableHourly, TablePeerDaily, TableIdentDaily, TableCredDaily,
 		TableSessionIdx, TableActorDaily, TableRollupState, TableInventory, TableInventoryChanges}
+}
+
+// ExportTables are the tables the export and reidentify commands write. Make the people who run
+// them their only writers, with HTCONDORDB_TABLE_<NAME>_OWNER for each.
+func ExportTables() []string {
+	return []string{TableExports, TableExportPseudonyms, TableExportReidentifications}
 }
 
 // SummaryTables are the summary tables, in the order they are computed.

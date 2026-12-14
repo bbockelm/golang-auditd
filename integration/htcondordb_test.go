@@ -131,8 +131,8 @@ LOG = %[3]s
 HTCONDORDB_DIR = %[3]s/db
 HTCONDORDB_ADDRESS_FILE = %[4]s
 `, trustDomain, me.Username, dir, h.addrFile)
-	// auditd owns every table it writes.
-	for _, table := range store.Tables() {
+	// auditd owns every table it writes; the same identity runs the exports.
+	for _, table := range append(store.Tables(), store.ExportTables()...) {
 		conf += fmt.Sprintf("HTCONDORDB_TABLE_%s_OWNER = %s\n", strings.ToUpper(table), identity)
 	}
 	if err := os.WriteFile(h.conf, []byte(conf), 0o600); err != nil {
