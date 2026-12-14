@@ -74,6 +74,9 @@ type runner struct {
 
 	chk      ingest.Checker // run's goroutine only
 	rejected rejection      // run's goroutine only
+	// forgedWarned is when records carrying network attributes of their own were last logged
+	// at warning level (run's goroutine only).
+	forgedWarned time.Time
 
 	mu  sync.Mutex
 	src Source
@@ -130,6 +133,25 @@ func stateName(s status, lag int64) string {
 		return store.StateError
 	}
 	return store.StateConnecting
+}
+
+// forgedWarnEvery bounds the warnings about a source's records carrying network attributes of
+// their own to one an hour; the others are debug lines, and audit_sources counts them all
+// (ForgedNetworkAttrs).
+const forgedWarnEvery = time.Hour
+
+// warnForged reports whether records carrying network attributes of their own are to be logged
+// at warning level now, and if so notes it.
+func (r *runner) warnForged() bool {
+	now := time.Now()
+	if r.chk.Now != nil {
+		now = r.chk.Now()
+	}
+	if !r.forgedWarned.IsZero() && now.Sub(r.forgedWarned) < forgedWarnEvery {
+		return false
+	}
+	r.forgedWarned = now
+	return true
 }
 
 // run follows the source until ctx ends, reconnecting with capped exponential backoff after
@@ -302,7 +324,11 @@ func (r *runner) apply(ctx context.Context, rows []*classad.ClassAd, before inge
 		r.metrics.StreamChanges.WithLabelValues(name).Add(float64(d))
 	}
 	if d := after.ForgedNetworkAttrs - before.ForgedNetworkAttrs; d > 0 {
-		r.log.Warn("audit records carried network attributes of their own; removed", "source", name,
+		log := r.log.Debug
+		if r.warnForged() {
+			log = r.log.Warn
+		}
+		log("audit records carried network attributes of their own; removed", "source", name,
 			"stream", after.StreamID, "seq", after.AppliedSeq(), "attributes", d, "total", after.ForgedNetworkAttrs)
 	}
 	return nil

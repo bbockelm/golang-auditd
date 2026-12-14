@@ -56,7 +56,8 @@ const (
 //   - SessionPeer: the address a security session was created with;
 //   - Subject, on the record types SubjectAddressTypes lists only, when it is an IP address or a
 //     CIDR prefix: the source of a lockout, or a block of addresses. A prefix gets every AS
-//     number originating any part of it.
+//     number originating any part of it; one shorter than MinSubjectBitsV4 (IPv4) or
+//     MinSubjectBitsV6 (IPv6) bits gets none.
 //
 // A Subject of any other record type, and addresses a peer wrote into Details (a CCB
 // registration's return address, for one), are what a peer claims, not where it connected from,
@@ -172,6 +173,9 @@ func originsOf(t *asn.Table, attr, s string) []uint32 {
 	s = strings.TrimSpace(s)
 	if attr == audit.AttrSubject {
 		if p, err := netip.ParsePrefix(s); err == nil {
+			if !narrowEnough(p) {
+				return nil
+			}
 			return t.OriginsWithin(p)
 		}
 		a, err := netip.ParseAddr(s)
@@ -185,6 +189,26 @@ func originsOf(t *asn.Table, attr, s string) []uint32 {
 		return nil
 	}
 	return t.Origins(a.WithZone(""))
+}
+
+// The widest Subject prefixes enriched: a CCB lockout or trust block is far narrower, and a
+// wider one would name a large part of the Internet's ASes in one row.
+const (
+	MinSubjectBitsV4 = 16
+	MinSubjectBitsV6 = 32
+)
+
+// narrowEnough reports whether a Subject prefix is at least MinSubjectBitsV4 (IPv4, an
+// IPv4-mapped IPv6 prefix included) or MinSubjectBitsV6 (IPv6) bits long.
+func narrowEnough(p netip.Prefix) bool {
+	a, bits := p.Addr(), p.Bits()
+	if a.Is4In6() && bits >= 96 {
+		a, bits = a.Unmap(), bits-96
+	}
+	if a.Is4() {
+		return bits >= MinSubjectBitsV4
+	}
+	return bits >= MinSubjectBitsV6
 }
 
 // orgsOf names the organization holding each of asns, and its country ("" for one the table does

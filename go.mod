@@ -8,7 +8,7 @@ require (
 	github.com/PelicanPlatform/classad/collections v0.54.1
 	github.com/PelicanPlatform/classad/db v0.54.1
 	github.com/PelicanPlatform/classad/dbrpc v0.54.1
-	github.com/bbockelm/golang-ccb/asn v0.0.0-20261214025531-f4f45a2b8eba
+	github.com/bbockelm/golang-ccb/asn v0.8.2
 	github.com/coreos/go-oidc/v3 v3.17.0
 	github.com/go-jose/go-jose/v4 v4.1.3
 	github.com/google/jsonschema-go v0.4.3
