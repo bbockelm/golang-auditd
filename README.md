@@ -107,7 +107,7 @@ The identity is whatever auditd authenticates as. With `AUDITD_TOKEN_FILE`, it i
 condor_token_create -identity auditd@example.org -authz READ
 ```
 
-A source whose `ALLOW_AUDIT` is unset, or that was built with golang-htcondor v0.37.0 or earlier, admits identities that hold DAEMON instead (`ALLOW_DAEMON`), and needs a token good for DAEMON. A refused read shows in `audit_sources` as `State = "error"`, with the daemon's refusal in `LastError`.
+A source whose `ALLOW_AUDIT` is unset, or that was built with golang-htcondor v0.37.1 or earlier, admits identities that hold DAEMON instead (`ALLOW_DAEMON`), and needs a token good for DAEMON. A refused read shows in `audit_sources` as `State = "error"`, with the daemon's refusal in `LastError`.
 
 ### At the HTCondorDB: writes, and table owners
 

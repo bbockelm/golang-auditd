@@ -13,7 +13,7 @@ require (
 	github.com/go-jose/go-jose/v4 v4.1.3
 	github.com/google/jsonschema-go v0.4.3
 	github.com/htcondor/cedar v0.7.27
-	github.com/htcondor/golang-htcondor v0.37.1-0.20261216015941-d607e4837822
+	github.com/htcondor/golang-htcondor v0.38.0
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
