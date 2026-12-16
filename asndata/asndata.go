@@ -234,7 +234,14 @@ func (s *Service) loadLocked() {
 	}
 	prefixes, prefixID := s.loadPrefixesLocked(cfg, installed)
 	orgs, orgID := s.loadOrgsLocked(cfg, installed)
-	if prefixes == s.prefixTable && orgs == s.orgTable {
+	// The names can change with the tables unchanged: a file loaded just after it was installed,
+	// before the downloader recorded it, was named by its path.
+	var curPrefixID, curOrgID string
+	if d := s.enricher.Data(); d != nil {
+		curPrefixID, curOrgID = d.PrefixData, d.OrgData
+	}
+	if prefixes == s.prefixTable && orgs == s.orgTable &&
+		(prefixes == nil || prefixID == curPrefixID && orgID == curOrgID) {
 		return
 	}
 	s.prefixTable, s.orgTable = prefixes, orgs

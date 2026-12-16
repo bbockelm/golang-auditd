@@ -154,6 +154,55 @@ func TestDownloadThenEnrich(t *testing.T) {
 	})
 }
 
+// TestNamesFollowDownloadRecord: a download loaded before the downloader recorded it is named by
+// its path, and by its own name at the next load, though the file has not changed.
+func TestNamesFollowDownloadRecord(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		made := time.Now().Add(-24 * time.Hour)
+		caida := asntest.NewCAIDA()
+		caida.Publish("v4", 11, "routeviews-rv2-20261209-1200.pfx2as.gz", asntest.Gzip(t, asntest.PrefixData("v4", 10, 64500)), made)
+		caida.Publish("v6", 12, "routeviews-rv6-20261209-1200.pfx2as.gz", asntest.Gzip(t, asntest.PrefixData("v6", 10, 64500)), made)
+		caida.SetOrg(asntest.Gzip(t, orgData), made)
+		dir := filepath.Join(t.TempDir(), DirName)
+		cfg := Settings{Download: asn.Config{Prefixes: true, Orgs: true, Dir: dir,
+			URLV4: "http://caida.test/v4", URLV6: "http://caida.test/v6", OrgURL: "http://caida.test/org"}}
+		s := New(&ingest.ASNEnricher{}, Options{Logger: slog.New(&logLines{}),
+			Client: &http.Client{Transport: asntest.HandlerTransport{Handler: caida}}, RandN: zeroRand})
+		s.Configure(cfg)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { defer close(done); s.Run(ctx) }()
+		time.Sleep(time.Minute + time.Second)
+		synctest.Wait()
+		cancel()
+		<-done
+
+		record := filepath.Join(dir, "state.json")
+		if err := os.Rename(record, record+".away"); err != nil {
+			t.Fatal(err)
+		}
+		e := &ingest.ASNEnricher{}
+		s = New(e, Options{Logger: slog.New(&logLines{})})
+		cfg.NoFetch = true
+		s.Configure(cfg)
+		if d := e.Data(); d == nil || !strings.HasPrefix(d.PrefixData, "pfx2as-v4.gz@") || !strings.HasPrefix(d.OrgData, "as2org.gz@") {
+			t.Fatalf("precondition: without the record, data %+v", d)
+		}
+		if err := os.Rename(record+".away", record); err != nil {
+			t.Fatal(err)
+		}
+		s.Configure(cfg)
+		if d := e.Data(); !strings.HasPrefix(d.PrefixData, "routeviews-rv2-20261209-1200.pfx2as.gz@") || !strings.HasPrefix(d.OrgData, asntest.LatestOrg+"@") {
+			t.Errorf("with the record, PrefixData %q, OrgData %q", d.PrefixData, d.OrgData)
+		}
+		before := e.Data()
+		s.Configure(cfg)
+		if e.Data() != before {
+			t.Error("data replaced with nothing changed")
+		}
+	})
+}
+
 type failTransport struct{}
 
 func (failTransport) RoundTrip(*http.Request) (*http.Response, error) {
