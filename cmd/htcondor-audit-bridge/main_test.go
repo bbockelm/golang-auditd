@@ -16,7 +16,7 @@ import (
 )
 
 // testConfig is a pool of one host: the bridge reads the schedd's audit log
-// in dir and serves AUDIT_READ to any authenticated client.
+// in dir and serves AUDIT_READ to reader, which holds READ alone.
 func testConfig(t *testing.T, dir string) *config.Config {
 	t.Helper()
 	text := fmt.Sprintf(`
@@ -27,7 +27,7 @@ SCHEDD_NAME = alpha
 SCHEDD_AUDIT_LOG = $(LOG)/SchedAuditLog
 AUDIT_BRIDGE_POLL_INTERVAL = 0.02
 AUDIT_FLUSH_INTERVAL = 0
-ALLOW_DAEMON = %[2]s
+ALLOW_AUDIT = %[2]s
 ALLOW_READ = *
 `, dir, reader)
 	cfg, err := config.NewFromReaderWithOptions(strings.NewReader(text), config.ConfigOptions{Subsystem: Subsys})

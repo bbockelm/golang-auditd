@@ -6,7 +6,7 @@
 
 ```
   schedd ──── AuditLog ──┐
-  collector ─ AuditLog ──┼── AUDIT_READ (CEDAR, DAEMON) ──▶ htcondor-auditd ── dbrpc (CEDAR) ──▶ HTCondorDB
+  collector ─ AuditLog ──┼── AUDIT_READ (CEDAR) ──▶ htcondor-auditd ── dbrpc (CEDAR) ──▶ HTCondorDB
   startd ──── AuditLog ──┘        (pulled, from a cursor)                                       audit, audit_sources
                                                                                                     │
                                                                        htcondor-audit-query ◀───────┤
@@ -92,15 +92,22 @@ The CA certificates in the image are what auditd verifies TLS against.
 
 Three places need configuration: the sources, the HTCondorDB and auditd.
 
-### At each source: AUDIT_READ at DAEMON
+### At each source: ALLOW_AUDIT
 
-`AUDIT_READ` is registered at DAEMON. Grant auditd's identity DAEMON on every daemon it reads:
+Name auditd's identity in `ALLOW_AUDIT` on every daemon it reads, and grant it READ there:
 
 ```conf
-ALLOW_DAEMON = $(ALLOW_DAEMON) auditd@example.org
+ALLOW_AUDIT = auditd@example.org
+ALLOW_READ = $(ALLOW_READ) auditd@example.org
 ```
 
-The identity is whatever auditd authenticates as. With `AUDITD_TOKEN_FILE`, it is the token's subject. A refused read shows in `audit_sources` as `State = "error"`, with the daemon's refusal in `LastError`.
+The identity is whatever auditd authenticates as. With `AUDITD_TOKEN_FILE`, it is the token's subject. A token limited to READ is enough:
+
+```
+condor_token_create -identity auditd@example.org -authz READ
+```
+
+A source whose `ALLOW_AUDIT` is unset, or that was built with golang-htcondor v0.37.1 or earlier, admits identities that hold DAEMON instead (`ALLOW_DAEMON`), and needs a token good for DAEMON. A refused read shows in `audit_sources` as `State = "error"`, with the daemon's refusal in `LastError`.
 
 ### At the HTCondorDB: writes, and table owners
 
@@ -248,7 +255,8 @@ Run the bridge under condor_master on the same host:
 DAEMON_LIST = $(DAEMON_LIST) AUDIT_BRIDGE
 AUDIT_BRIDGE = /usr/sbin/htcondor-audit-bridge
 # auditd reads the bridge's journal:
-ALLOW_DAEMON = $(ALLOW_DAEMON) auditd@example.org
+ALLOW_AUDIT = auditd@example.org
+ALLOW_READ = $(ALLOW_READ) auditd@example.org
 ```
 
 It drops to the condor user, which owns the schedd's log, as other daemons do.

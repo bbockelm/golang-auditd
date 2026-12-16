@@ -4,21 +4,21 @@ go 1.27.0
 
 require (
 	authelia.com/provider/oauth2 v0.4.6
-	github.com/PelicanPlatform/classad v0.54.1
-	github.com/PelicanPlatform/classad/collections v0.54.1
+	github.com/PelicanPlatform/classad v0.55.0
+	github.com/PelicanPlatform/classad/collections v0.55.0
 	github.com/PelicanPlatform/classad/db v0.54.1
 	github.com/PelicanPlatform/classad/dbrpc v0.54.1
 	github.com/bbockelm/golang-ccb/asn v0.8.2
 	github.com/coreos/go-oidc/v3 v3.17.0
 	github.com/go-jose/go-jose/v4 v4.1.3
 	github.com/google/jsonschema-go v0.4.3
-	github.com/htcondor/cedar v0.7.24
-	github.com/htcondor/golang-htcondor v0.31.0
+	github.com/htcondor/cedar v0.7.27
+	github.com/htcondor/golang-htcondor v0.38.0
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
-	golang.org/x/crypto v0.60.0
-	golang.org/x/net v0.63.0
+	golang.org/x/crypto v0.61.0
+	golang.org/x/net v0.64.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/time v0.15.0
 )
@@ -44,7 +44,7 @@ require (
 	github.com/jcmturner/goidentity/v6 v6.0.1 // indirect
 	github.com/jcmturner/gokrb5/v8 v8.4.4 // indirect
 	github.com/jcmturner/rpc/v2 v2.0.3 // indirect
-	github.com/klauspost/compress v1.20.1 // indirect
+	github.com/klauspost/compress v1.20.2 // indirect
 	github.com/mattn/go-isatty v0.0.23 // indirect
 	github.com/mfridman/interpolate v0.0.2 // indirect
 	github.com/mschoch/smat v0.2.0 // indirect
@@ -62,8 +62,8 @@ require (
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 	modernc.org/libc v1.74.3 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
