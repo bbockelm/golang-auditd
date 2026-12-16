@@ -1,6 +1,6 @@
 // Package journaltest serves a real golang-htcondor audit journal over AUDIT_READ for tests, as a
-// Go daemon serves it: at DAEMON level, to one reader identity, through a session the server
-// issued.
+// Go daemon serves it: to one reader identity, which holds READ and DAEMON, through a session the
+// server issued.
 package journaltest
 
 import (
@@ -13,13 +13,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/htcondor/cedar/commands"
 	"github.com/htcondor/cedar/security"
 	cedarserver "github.com/htcondor/cedar/server"
 	"github.com/htcondor/golang-htcondor/audit"
+	"github.com/htcondor/golang-htcondor/authz"
 )
 
-// Reader is the identity the server grants DAEMON to.
+// Reader is the identity the server grants READ and DAEMON to.
 const Reader = "reader@pool"
 
 // Server is a journal served over AUDIT_READ.
@@ -52,10 +52,12 @@ func Start(t testing.TB) *Server {
 		Integrity:      security.SecurityOptional,
 		SessionCache:   js.cache,
 	})
-	srv.Authorizer = func(perm, _, user string) bool { return user == Reader && perm == "DAEMON" }
+	srv.Authorizer = func(perm, _, user string) bool {
+		return user == Reader && (perm == "READ" || perm == "DAEMON")
+	}
 	rs := audit.NewReadServer(j, 0)
 	rs.SetKeepalive(100 * time.Millisecond)
-	srv.Handle(commands.AUDIT_READ, rs.Handle, "DAEMON")
+	rs.Register(srv, func() *authz.Policy { return nil })
 	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

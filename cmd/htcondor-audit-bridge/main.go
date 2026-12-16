@@ -82,7 +82,8 @@ func run(ctx context.Context, cfg *config.Config, localName, listen string, read
 	}
 
 	// The command socket: condor_ping, condor_reconfig, condor_off, and
-	// AUDIT_READ of the journal, at DAEMON level.
+	// AUDIT_READ of the journal, for the identities ALLOW_AUDIT names or,
+	// while it is unset, those holding DAEMON.
 	sec, err := htcondor.GetServerSecurityConfig(d.Config(), commands.DC_NOP, "DAEMON")
 	if err != nil {
 		return fmt.Errorf("building security config: %w", err)
@@ -94,7 +95,7 @@ func run(ctx context.Context, cfg *config.Config, localName, listen string, read
 	}
 	srv.Authorizer = az.Authorize
 	d.RegisterDefaultCommands(srv)
-	srv.Handle(commands.AUDIT_READ, audit.NewReadServer(j, audit.DefaultMaxReaders).Handle, "DAEMON")
+	audit.NewReadServer(j, audit.DefaultMaxReaders).Register(srv, az.Policy)
 	ln, err := d.Listener(func() (net.Listener, error) {
 		return (&net.ListenConfig{}).Listen(context.Background(), "tcp", listen)
 	})
